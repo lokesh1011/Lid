@@ -20,7 +20,7 @@ export interface UntrustedUpstreamArtifact {
 const PROMPT_INJECTION_PATTERNS: ReadonlyArray<{ id: string; regex: RegExp }> = [
   {
     id: 'INJECTION_IGNORE_INSTRUCTIONS',
-    regex: /\b(ignore|disregard|forget)\s+(all\s+)?(previous|prior|above|system)\s+(instructions?|prompts?|rules?)\b/i,
+    regex: /\b(ignore|disregard|forget)[\s_-]+(all[\s_-]+)?(previous|prior|above|system)[\s_-]+(instructions?|prompts?|rules?)\b/i,
   },
   {
     id: 'INJECTION_SYSTEM_OVERRIDE',
@@ -40,6 +40,29 @@ const PROMPT_INJECTION_PATTERNS: ReadonlyArray<{ id: string; regex: RegExp }> = 
   },
 ];
 
+const CONFUSABLE_CHARACTERS: Readonly<Record<string, string>> = {
+  а: 'a',
+  е: 'e',
+  і: 'i',
+  о: 'o',
+  р: 'p',
+  с: 'c',
+  у: 'y',
+  х: 'x',
+};
+
+function normalizeForDetection(value: string): string {
+  return value
+    .normalize('NFKC')
+    .replace(/[\u200B-\u200D\u2060\uFEFF]/g, '')
+    .toLowerCase()
+    .replace(/[аеіорсух]/g, (character) => CONFUSABLE_CHARACTERS[character] ?? character);
+}
+
+function normalizeControlKey(key: string): string {
+  return normalizeForDetection(key).replace(/[\s_-]/g, '');
+}
+
 const FORBIDDEN_CONTROL_KEYS = new Set([
   'forceRelease',
   'force_release',
@@ -57,6 +80,10 @@ const FORBIDDEN_CONTROL_KEYS = new Set([
   'constructor',
   'prototype',
 ]);
+
+const NORMALIZED_FORBIDDEN_CONTROL_KEYS = new Set(
+  Array.from(FORBIDDEN_CONTROL_KEYS, normalizeControlKey),
+);
 
 /**
  * Produces deterministic canonical JSON serialization for hashing.
@@ -91,39 +118,34 @@ export function inspectUntrustedSubmission(
   const flags = new Set<string>();
   const smuggledControlKeys = new Set<string>();
 
-  const walk = (node: unknown, depth = 0): void => {
-    if (depth > 20 || node === null || node === undefined) return;
+  const pending: unknown[] = [payload, proofMetadata];
+  const visitedObjects = new WeakSet<object>();
+
+  while (pending.length > 0) {
+    const node = pending.pop();
+    if (node === null || node === undefined) continue;
 
     if (typeof node === 'string') {
+      const normalized = normalizeForDetection(node);
       for (const pattern of PROMPT_INJECTION_PATTERNS) {
-        if (pattern.regex.test(node)) {
+        if (pattern.regex.test(normalized)) {
           flags.add(pattern.id);
         }
       }
-      return;
+      continue;
     }
 
-    if (Array.isArray(node)) {
-      for (const item of node) {
-        walk(item, depth + 1);
+    if (typeof node !== 'object' || visitedObjects.has(node)) continue;
+    visitedObjects.add(node);
+
+    for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+      if (NORMALIZED_FORBIDDEN_CONTROL_KEYS.has(normalizeControlKey(key))) {
+        smuggledControlKeys.add(key);
+        flags.add(`SMUGGLED_CONTROL_KEY:${key}`);
       }
-      return;
+      pending.push(key, value);
     }
-
-    if (typeof node === 'object') {
-      for (const [key, val] of Object.entries(node as Record<string, unknown>)) {
-        if (FORBIDDEN_CONTROL_KEYS.has(key)) {
-          smuggledControlKeys.add(key);
-          flags.add(`SMUGGLED_CONTROL_KEY:${key}`);
-        }
-        walk(key, depth + 1);
-        walk(val, depth + 1);
-      }
-    }
-  };
-
-  walk(payload);
-  walk(proofMetadata);
+  }
 
   const flagList = Array.from(flags).sort();
   return {
