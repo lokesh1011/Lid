@@ -1,4 +1,4 @@
-# LID — Hard Budget Caps, Prompt-Injection Quarantine & 1-Tap Approval for AI Agents (MCP)
+# LID — Hard Budget Caps, Prompt-Injection Quarantine & 1-Tap Approval for AI Agents (MCP).
 
 [![CI](https://github.com/lokesh1011/Lid/actions/workflows/ci.yml/badge.svg)](https://github.com/lokesh1011/Lid/actions/workflows/ci.yml)
 [![npm lid-mcp](https://img.shields.io/npm/v/lid-mcp?label=lid-mcp)](https://www.npmjs.com/package/lid-mcp)
