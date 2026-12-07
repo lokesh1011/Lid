@@ -169,3 +169,4 @@ We welcome contributions from the open-source community!
 - Browse open [`good first issue`](https://github.com/lokesh1011/Lid/labels/good%20first%20issue) tasks to get started.
 - Report security issues privately following [`SECURITY.md`](./SECURITY.md).
 - Participation is governed by our [`CODE_OF_CONDUCT.md`](./CODE_OF_CONDUCT.md).
+- External pull requests from forks are welcome — please run `pnpm build && pnpm typecheck && pnpm test && pnpm demo` locally before opening a PR so all 5 safety invariants stay verified.
