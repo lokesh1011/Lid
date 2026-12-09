@@ -9,7 +9,7 @@ import {
   renderKeyValuesHtml,
   showToast,
 } from '../api.js';
-import type { PrincipalSession } from '../state.js';
+import { loadSession, type PrincipalSession } from '../state.js';
 import {
   disconnectBaseWallet,
   getConnectedWallet,
@@ -171,6 +171,7 @@ export async function renderPrincipalView(
   callbacks: {
     onSetSession: (session: PrincipalSession | null) => void;
     onConnectWallet: () => Promise<void>;
+    onReverifyWallet: () => Promise<void>;
     onSeedDemo: () => Promise<void>;
     onOpenWorkerLink: (token: string) => void;
     onNavigateCreateOrg: () => void;
@@ -499,7 +500,21 @@ export async function renderPrincipalView(
               ${pendingTasks
                 .map((task) => {
                   const sub = task.submissions?.find((s) => s.status === 'AWAITING_PRINCIPAL_APPROVAL');
-                  if (!sub) return '';
+                  if (!sub) {
+                    return `
+                      <div style="border:1px solid var(--border-hairline);border-radius:var(--radius-md);padding:16px;margin-bottom:12px;background:var(--bg-surface);display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;">
+                        <div>
+                          <strong style="font-size:15px;display:block;margin-bottom:4px;">${escapeHtml(task.title)} &mdash; ${formatCents(task.payoutMinor, org.currency)}</strong>
+                          <span style="font-size:13px;color:var(--ink-secondary);">
+                            Your wallet session was refreshed in another login. Re-verify once (free, no gas) to view the submitted work and approve payment.
+                          </span>
+                        </div>
+                        <button class="btn btn-primary" data-reverify-wallet="true" type="button">
+                          Re-Verify Wallet to Approve
+                        </button>
+                      </div>
+                    `;
+                  }
                   const holdbackBps = task.acceptance.holdback?.bps ?? 0;
                   const holdbackMinor = Math.floor((task.payoutMinor * holdbackBps) / 10_000);
                   const immediateMinor = task.payoutMinor - holdbackMinor;
@@ -540,7 +555,7 @@ export async function renderPrincipalView(
                           >
                             ${
                               org.currency === 'USDC'
-                                ? `Pay ${formatCents(immediateMinor, 'USDC')} on Base`
+                                ? `Approve &amp; Pay ${formatCents(immediateMinor, 'USDC')}`
                                 : `Approve &amp; Pay ${formatCents(immediateMinor, org.currency)}`
                             }
                           </button>
@@ -939,6 +954,12 @@ export async function renderPrincipalView(
       });
     });
 
+    container.querySelectorAll<HTMLButtonElement>('[data-reverify-wallet]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        void callbacks.onReverifyWallet();
+      });
+    });
+
     container.querySelectorAll<HTMLButtonElement>('[data-approve-task]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const taskId = btn.dataset.approveTask!;
@@ -966,8 +987,9 @@ export async function renderPrincipalView(
             btn.textContent = `Verifying on ${onChainName}...`;
           }
 
+          const latestToken = loadSession()?.principalAuthToken ?? session.principalAuthToken;
           await apiRequest('POST', `/v1/tasks/${encodeURIComponent(taskId)}/approve`, {
-            principalToken: session.principalAuthToken,
+            principalToken: latestToken,
             body: {
               submissionId,
               note: currency === 'USDC' ? `1-Tap ${onChainName} USDC settlement` : '1-Tap approved by owner',

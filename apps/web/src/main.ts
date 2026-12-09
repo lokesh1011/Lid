@@ -5,6 +5,7 @@ import { loadSession, saveSession, type PrincipalSession } from './state.js';
 import {
   getConnectedWallet,
   onWalletBalanceUpdated,
+  onWalletSessionUpdated,
   openWalletPickerModal,
   restoreWalletSession,
   shortAddress,
@@ -185,20 +186,20 @@ async function render(): Promise<void> {
     const after = await openWalletPickerModal(() => {
       void render();
     });
-    if (!before && after) {
-      if (after.principalSession) {
-        setSession({
-          principalId: after.principalSession.principalId,
-          principalAuthToken: after.principalSession.principalAuthToken,
-          principalName: after.principalSession.principalName,
-          walletAddress: after.principalSession.walletAddress,
-          activeOrgId: after.principalSession.activeOrgId,
-        });
-      }
+    if (after?.principalSession) {
+      setSession({
+        principalId: after.principalSession.principalId,
+        principalAuthToken: after.principalSession.principalAuthToken,
+        principalName: after.principalSession.principalName,
+        walletAddress: after.principalSession.walletAddress,
+        activeOrgId: session?.activeOrgId ?? after.principalSession.activeOrgId,
+      });
       showToast(
-        after.principalSession?.isNewAccount
-          ? `Signed in with ${shortAddress(after.address)} — ready to create a job!`
-          : `Welcome back, ${shortAddress(after.address)}`,
+        !before
+          ? after.principalSession.isNewAccount
+            ? `Signed in with ${shortAddress(after.address)} — ready to create a job!`
+            : `Welcome back, ${shortAddress(after.address)}`
+          : `Wallet session verified for ${shortAddress(after.address)}`,
         'success',
       );
       await render();
@@ -207,6 +208,25 @@ async function render(): Promise<void> {
         setSession(null);
       }
       showToast('Wallet disconnected.', 'info');
+      await render();
+    }
+  };
+
+  const handleReverifyWallet = async () => {
+    const after = await openWalletPickerModal(undefined, {
+      forceReconnect: true,
+      promptTitle: 'Re-Verify Wallet Session',
+      promptSubtitle: 'Sign a free gasless message to unlock submitted work and 1-tap approval.',
+    });
+    if (after?.principalSession) {
+      setSession({
+        principalId: after.principalSession.principalId,
+        principalAuthToken: after.principalSession.principalAuthToken,
+        principalName: after.principalSession.principalName,
+        walletAddress: after.principalSession.walletAddress,
+        activeOrgId: session?.activeOrgId ?? after.principalSession.activeOrgId,
+      });
+      showToast('Wallet session refreshed!', 'success');
       await render();
     }
   };
@@ -247,6 +267,7 @@ async function render(): Promise<void> {
     await renderPrincipalView(outlet, session, {
       onSetSession: setSession,
       onConnectWallet: handleConnectWallet,
+      onReverifyWallet: handleReverifyWallet,
       onSeedDemo: seedDemo,
       onOpenWorkerLink: (token) => navigate(`#worker/${encodeURIComponent(token)}`),
       onNavigateCreateOrg: () => navigate('#create'),
@@ -255,6 +276,16 @@ async function render(): Promise<void> {
     });
   }
 }
+
+onWalletSessionUpdated((ps) => {
+  setSession({
+    principalId: ps.principalId,
+    principalAuthToken: ps.principalAuthToken,
+    principalName: ps.principalName,
+    walletAddress: ps.walletAddress,
+    activeOrgId: session?.activeOrgId ?? ps.activeOrgId,
+  });
+});
 
 onWalletBalanceUpdated(() => {
   const w = getConnectedWallet();

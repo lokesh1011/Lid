@@ -140,9 +140,27 @@ function persistWalletState(wallet: ConnectedWallet | null): void {
   }
 }
 
+const sessionListeners = new Set<(ps: WalletPrincipalSession) => void>();
+
+export function onWalletSessionUpdated(
+  listener: (ps: WalletPrincipalSession) => void,
+): () => void {
+  sessionListeners.add(listener);
+  return () => sessionListeners.delete(listener);
+}
+
 function setCachedWallet(wallet: ConnectedWallet | null): void {
   cachedWallet = wallet;
   persistWalletState(wallet);
+  if (wallet?.principalSession) {
+    for (const fn of sessionListeners) {
+      try {
+        fn(wallet.principalSession);
+      } catch {
+        // ignore listener errors
+      }
+    }
+  }
 }
 
 if (typeof window !== 'undefined') {
