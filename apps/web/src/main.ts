@@ -52,7 +52,37 @@ function setSession(next: PrincipalSession | null) {
 
 const root = document.querySelector<HTMLDivElement>('#app')!;
 
+let isSeedingDemo = false;
+
+const DEMO_BUTTON_SELECTOR =
+  '#btn-top-seed, #btn-hero-demo, #btn-seed-empty-acct, #btn-retry-seed, #btn-seed-from-worker';
+
+function setDemoButtonsBusy(busy: boolean): void {
+  root.querySelectorAll<HTMLButtonElement>(DEMO_BUTTON_SELECTOR).forEach((btn) => {
+    if (busy) {
+      if (!btn.dataset.originalLabel) {
+        btn.dataset.originalLabel = btn.textContent?.trim() || 'Try Live Demo';
+      }
+      btn.disabled = true;
+      btn.setAttribute('aria-busy', 'true');
+      btn.textContent = 'Launching Demo...';
+    } else {
+      btn.disabled = false;
+      btn.removeAttribute('aria-busy');
+      if (btn.dataset.originalLabel) {
+        btn.textContent = btn.dataset.originalLabel;
+        delete btn.dataset.originalLabel;
+      } else if (btn.textContent?.trim() === 'Launching Demo...') {
+        btn.textContent = 'Try Live Demo';
+      }
+    }
+  });
+}
+
 async function seedDemo(): Promise<void> {
+  if (isSeedingDemo) return;
+  isSeedingDemo = true;
+  setDemoButtonsBusy(true);
   try {
     const seeded = await apiRequest<{
       principal: { id: string; name: string };
@@ -72,11 +102,15 @@ async function seedDemo(): Promise<void> {
       plumberWorkerLinkToken: seeded.plumberWorkerLinkToken ?? undefined,
       samplePhotoSha256: seeded.samplePhotoSha256,
     });
+    isSeedingDemo = false;
     showToast('Burst Pipe ($650) live demo ready!', 'success');
     navigate('#principal');
     await render();
   } catch (err) {
     showToast((err as Error).message, 'error');
+  } finally {
+    isSeedingDemo = false;
+    setDemoButtonsBusy(false);
   }
 }
 
@@ -116,8 +150,8 @@ async function render(): Promise<void> {
                 : 'Connect Wallet'
             }
           </button>
-          <button id="btn-top-seed" class="btn btn-sm btn-approve" type="button">
-            Try Live Demo
+          <button id="btn-top-seed" class="btn btn-sm btn-approve" type="button" ${isSeedingDemo ? 'disabled aria-busy="true"' : ''}>
+            ${isSeedingDemo ? 'Launching Demo...' : 'Try Live Demo'}
           </button>
         </div>
       </div>

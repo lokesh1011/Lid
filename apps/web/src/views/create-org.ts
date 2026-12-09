@@ -679,13 +679,24 @@ export function renderCreateOrgView(
 
     container.querySelector('#btn-cancel-create')?.addEventListener('click', callbacks.onGoToPrincipal);
 
+    let isSubmittingOrg = false;
     container.querySelector('#form-create-org')?.addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (isSubmittingOrg) return;
       syncOrgInputs();
       const feedback = container.querySelector('#create-org-feedback');
+      const submitBtn = container.querySelector<HTMLButtonElement>('#form-create-org button[type="submit"]');
+      const originalSubmitText = submitBtn?.textContent?.trim() || 'Create Job';
       const setErr = (msg: string) => {
         if (feedback) feedback.innerHTML = `<div class="alert alert-error">${escapeHtml(msg)}</div>`;
       };
+
+      isSubmittingOrg = true;
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.setAttribute('aria-busy', 'true');
+        submitBtn.textContent = 'Launching Job...';
+      }
 
       try {
         const roles = draft.roles.map((r) => {
@@ -754,6 +765,13 @@ export function renderCreateOrgView(
         callbacks.onOrgCreated(res.organization.id);
       } catch (err) {
         setErr((err as Error).message);
+      } finally {
+        isSubmittingOrg = false;
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.removeAttribute('aria-busy');
+          submitBtn.textContent = originalSubmitText;
+        }
       }
     });
   };
