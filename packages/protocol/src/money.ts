@@ -53,6 +53,11 @@ export const BASE_MAINNET_CHAIN_ID = 8453;
 export const BASE_MAINNET_USDC_ADDRESS = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
 export const BASE_MAINNET_EXPLORER_URL = 'https://basescan.org';
 
+export const ARBITRUM_ONE_CHAIN_ID = 42161;
+export const ARBITRUM_ONE_USDC_ADDRESS = '0xaf88d065e77c8cC2239327C5EDb3A432268e5831';
+export const ARBITRUM_ONE_USDC_BRIDGED_ADDRESS = '0xFF970A61A04b1cA14834A43f5dE4533eBDDB5CC8';
+export const ARBITRUM_ONE_EXPLORER_URL = 'https://arbiscan.io';
+
 /**
  * Exact integer conversion from LID minor units (cents, 2 decimals) to
  * ERC-20 USDC atomic units (6 decimals): 1 cent = 10,000 micro-USDC.

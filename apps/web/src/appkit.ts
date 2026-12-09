@@ -22,7 +22,7 @@ async function ensureAppKit(projectId: string): Promise<AppKit> {
     return appKitInstance;
   }
 
-  const [{ createAppKit }, { base }, { WagmiAdapter }] = await Promise.all([
+  const [{ createAppKit }, { base, arbitrum }, { WagmiAdapter }] = await Promise.all([
     import('@reown/appkit'),
     import('@reown/appkit/networks'),
     import('@reown/appkit-adapter-wagmi'),
@@ -30,12 +30,12 @@ async function ensureAppKit(projectId: string): Promise<AppKit> {
 
   const wagmiAdapter = new WagmiAdapter({
     projectId,
-    networks: [base],
+    networks: [base, arbitrum],
   });
 
   appKitInstance = createAppKit({
     adapters: [wagmiAdapter],
-    networks: [base],
+    networks: [base, arbitrum],
     defaultNetwork: base,
     projectId,
     metadata: {

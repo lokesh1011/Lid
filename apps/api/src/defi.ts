@@ -1,4 +1,8 @@
 import {
+  ARBITRUM_ONE_CHAIN_ID,
+  ARBITRUM_ONE_EXPLORER_URL,
+  ARBITRUM_ONE_USDC_ADDRESS,
+  ARBITRUM_ONE_USDC_BRIDGED_ADDRESS,
   BASE_MAINNET_CHAIN_ID,
   BASE_MAINNET_EXPLORER_URL,
   BASE_MAINNET_USDC_ADDRESS,
@@ -9,6 +13,37 @@ import { base } from 'viem/chains';
 
 const ERC20_TRANSFER_TOPIC =
   '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+
+interface UsdcChainSpec {
+  chainId: number;
+  chainIdHex: string;
+  chainName: string;
+  defaultRpcUrl: string;
+  rpcEnvVar: string;
+  usdcAddresses: string[];
+  explorerUrl: string;
+}
+
+const SUPPORTED_USDC_CHAINS: Record<number, UsdcChainSpec> = {
+  [BASE_MAINNET_CHAIN_ID]: {
+    chainId: BASE_MAINNET_CHAIN_ID,
+    chainIdHex: '0x2105',
+    chainName: 'Base Mainnet',
+    defaultRpcUrl: 'https://mainnet.base.org',
+    rpcEnvVar: 'LID_BASE_RPC_URL',
+    usdcAddresses: [BASE_MAINNET_USDC_ADDRESS],
+    explorerUrl: BASE_MAINNET_EXPLORER_URL,
+  },
+  [ARBITRUM_ONE_CHAIN_ID]: {
+    chainId: ARBITRUM_ONE_CHAIN_ID,
+    chainIdHex: '0xa4b1',
+    chainName: 'Arbitrum One',
+    defaultRpcUrl: 'https://arb1.arbitrum.io/rpc',
+    rpcEnvVar: 'LID_ARBITRUM_RPC_URL',
+    usdcAddresses: [ARBITRUM_ONE_USDC_ADDRESS, ARBITRUM_ONE_USDC_BRIDGED_ADDRESS],
+    explorerUrl: ARBITRUM_ONE_EXPLORER_URL,
+  },
+};
 
 export interface VerifiedBaseUsdcTransfer {
   txHash: string;
@@ -25,6 +60,7 @@ export interface VerifyBaseUsdcParams {
   txHash: string;
   expectedRecipient: string;
   expectedMinAtomicUsdc: bigint;
+  chainId?: number;
   rpcUrl?: string;
   fetchFn?: typeof fetch;
 }
@@ -87,6 +123,7 @@ export async function verifyWalletAuthSignature(
 
 export function getBaseDefiConfig() {
   const rpcUrl = process.env.LID_BASE_RPC_URL ?? 'https://mainnet.base.org';
+  const arbitrumRpcUrl = process.env.LID_ARBITRUM_RPC_URL ?? 'https://arb1.arbitrum.io/rpc';
   const escrowContract = process.env.LID_BASE_ESCROW_CONTRACT ?? null;
   const walletConnectProjectId = process.env.LID_WALLETCONNECT_PROJECT_ID ?? null;
   return {
@@ -98,28 +135,48 @@ export function getBaseDefiConfig() {
     usdcAddress: BASE_MAINNET_USDC_ADDRESS,
     usdcDecimals: 6,
     explorerUrl: BASE_MAINNET_EXPLORER_URL,
+    supportedChains: [
+      {
+        chainId: BASE_MAINNET_CHAIN_ID,
+        chainIdHex: '0x2105',
+        chainName: 'Base Mainnet',
+        rpcUrl,
+        usdcAddress: BASE_MAINNET_USDC_ADDRESS,
+        explorerUrl: BASE_MAINNET_EXPLORER_URL,
+      },
+      {
+        chainId: ARBITRUM_ONE_CHAIN_ID,
+        chainIdHex: '0xa4b1',
+        chainName: 'Arbitrum One',
+        rpcUrl: arbitrumRpcUrl,
+        usdcAddress: ARBITRUM_ONE_USDC_ADDRESS,
+        bridgedUsdcAddress: ARBITRUM_ONE_USDC_BRIDGED_ADDRESS,
+        explorerUrl: ARBITRUM_ONE_EXPLORER_URL,
+      },
+    ],
     escrowContract,
     walletConnectProjectId,
     mode: escrowContract ? ('SMART_CONTRACT_ESCROW' as const) : ('DIRECT_BASE_USDC' as const),
   };
 }
 
-/**
- * Independently verifies a confirmed ERC-20 USDC Transfer on Base Mainnet (Chain ID 8453).
- *
- * Checks:
- * 1. Transaction receipt exists on Base Mainnet and status === '0x1' (not reverted)
- * 2. Receipt logs contain an ERC-20 Transfer(from, to, value) emitted by official Base USDC
- *    (0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913)
- * 3. Recipient `to` matches expectedRecipient exactly
- * 4. Transferred atomic micro-USDC >= expectedMinAtomicUsdc
- */
-export async function verifyBaseMainnetUsdcTransfer(
-  params: VerifyBaseUsdcParams,
-): Promise<VerifiedBaseUsdcTransfer> {
-  const rpcUrl = params.rpcUrl ?? process.env.LID_BASE_RPC_URL ?? 'https://mainnet.base.org';
-  const fetchFn = params.fetchFn ?? fetch;
+interface EthReceiptResult {
+  status?: string;
+  blockNumber?: string;
+  logs?: Array<{
+    address?: string;
+    topics?: string[];
+    data?: string;
+  }>;
+}
 
+async function fetchReceiptForChain(
+  spec: UsdcChainSpec,
+  txHash: string,
+  rpcUrlOverride: string | undefined,
+  fetchFn: typeof fetch,
+): Promise<EthReceiptResult | null> {
+  const rpcUrl = rpcUrlOverride ?? process.env[spec.rpcEnvVar] ?? spec.defaultRpcUrl;
   const rpcRes = await fetchFn(rpcUrl, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -127,61 +184,55 @@ export async function verifyBaseMainnetUsdcTransfer(
       jsonrpc: '2.0',
       id: 1,
       method: 'eth_getTransactionReceipt',
-      params: [params.txHash],
+      params: [txHash],
     }),
   });
 
   if (!rpcRes.ok) {
     throw new LidError(
       'GATE_FAILED',
-      `Base Mainnet RPC error (${rpcRes.status}) while verifying tx ${params.txHash}`,
+      `${spec.chainName} RPC error (${rpcRes.status}) while verifying tx ${txHash}`,
       502,
     );
   }
 
   const rpcJson = (await rpcRes.json()) as {
     error?: { message?: string };
-    result?: {
-      status?: string;
-      blockNumber?: string;
-      logs?: Array<{
-        address?: string;
-        topics?: string[];
-        data?: string;
-      }>;
-    } | null;
+    result?: EthReceiptResult | null;
   };
 
   if (rpcJson.error) {
     throw new LidError(
       'GATE_FAILED',
-      `Base Mainnet RPC returned error: ${rpcJson.error.message ?? 'unknown error'}`,
+      `${spec.chainName} RPC returned error: ${rpcJson.error.message ?? 'unknown error'}`,
       502,
     );
   }
 
-  const receipt = rpcJson.result;
-  if (!receipt) {
-    throw new LidError(
-      'GATE_FAILED',
-      `Transaction ${params.txHash} is not yet confirmed on Base Mainnet. Wait a few seconds and retry.`,
-      400,
-    );
-  }
+  return rpcJson.result ?? null;
+}
 
+function validateReceiptForChain(
+  spec: UsdcChainSpec,
+  receipt: EthReceiptResult,
+  params: VerifyBaseUsdcParams,
+): VerifiedBaseUsdcTransfer {
   if (receipt.status !== '0x1') {
     throw new LidError(
       'GATE_FAILED',
-      `Transaction ${params.txHash} reverted on Base Mainnet (status=${String(receipt.status)})`,
+      `Transaction ${params.txHash} reverted on ${spec.chainName} (status=${String(receipt.status)})`,
       400,
     );
   }
 
-  const usdcLower = BASE_MAINNET_USDC_ADDRESS.toLowerCase();
+  const allowedUsdc = new Map<string, string>(
+    spec.usdcAddresses.map((addr) => [addr.toLowerCase(), addr]),
+  );
   const recipientHex = params.expectedRecipient.toLowerCase().replace(/^0x/, '');
 
   for (const log of receipt.logs ?? []) {
-    if ((log.address ?? '').toLowerCase() !== usdcLower) continue;
+    const matchedUsdc = allowedUsdc.get((log.address ?? '').toLowerCase());
+    if (!matchedUsdc) continue;
     const topics = log.topics ?? [];
     if (topics.length < 3) continue;
     if ((topics[0] ?? '').toLowerCase() !== ERC20_TRANSFER_TOPIC) continue;
@@ -197,20 +248,89 @@ export async function verifyBaseMainnetUsdcTransfer(
       const toAddr = `0x${toAddrHex}`;
       return {
         txHash: params.txHash,
-        chainId: BASE_MAINNET_CHAIN_ID,
+        chainId: spec.chainId,
         blockNumber: parseInt(receipt.blockNumber ?? '0x0', 16),
-        usdcAddress: BASE_MAINNET_USDC_ADDRESS,
+        usdcAddress: matchedUsdc,
         from: fromAddr,
         to: toAddr,
         amountAtomic,
-        explorerUrl: `${BASE_MAINNET_EXPLORER_URL}/tx/${params.txHash}`,
+        explorerUrl: `${spec.explorerUrl}/tx/${params.txHash}`,
       };
     }
   }
 
   throw new LidError(
     'GATE_FAILED',
-    `Base Mainnet tx ${params.txHash} did not transfer at least ${params.expectedMinAtomicUsdc.toString()} micro-USDC to ${params.expectedRecipient} on official Base USDC (${BASE_MAINNET_USDC_ADDRESS})`,
+    `${spec.chainName} tx ${params.txHash} did not transfer at least ${params.expectedMinAtomicUsdc.toString()} micro-USDC to ${params.expectedRecipient} on official ${spec.chainName} USDC (${spec.usdcAddresses[0]})`,
+    400,
+  );
+}
+
+/**
+ * Independently verifies a confirmed ERC-20 USDC Transfer on Base Mainnet (8453)
+ * or Arbitrum One (42161).
+ *
+ * Checks:
+ * 1. Transaction receipt exists on the target chain and status === '0x1' (not reverted)
+ * 2. Receipt logs contain an ERC-20 Transfer(from, to, value) emitted by official USDC
+ *    - Base Mainnet: 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913
+ *    - Arbitrum One: 0xaf88d065e77c8cC2239327C5EDb3A432268e5831 (native) or 0xFF970A61A04b1cA14834A43f5dE4533eBDDB5CC8 (USDC.e)
+ * 3. Recipient `to` matches expectedRecipient exactly
+ * 4. Transferred atomic micro-USDC >= expectedMinAtomicUsdc
+ */
+export async function verifyBaseMainnetUsdcTransfer(
+  params: VerifyBaseUsdcParams,
+): Promise<VerifiedBaseUsdcTransfer> {
+  const fetchFn = params.fetchFn ?? fetch;
+
+  if (params.chainId !== undefined) {
+    const spec = SUPPORTED_USDC_CHAINS[params.chainId];
+    if (!spec) {
+      throw new LidError(
+        'VALIDATION_ERROR',
+        `Unsupported USDC settlement chainId ${params.chainId}. Supported chains: Base Mainnet (8453), Arbitrum One (42161).`,
+        400,
+      );
+    }
+    const receipt = await fetchReceiptForChain(spec, params.txHash, params.rpcUrl, fetchFn);
+    if (!receipt) {
+      throw new LidError(
+        'GATE_FAILED',
+        `Transaction ${params.txHash} is not yet confirmed on ${spec.chainName}. Wait a few seconds and retry.`,
+        400,
+      );
+    }
+    return validateReceiptForChain(spec, receipt, params);
+  }
+
+  // If caller provided an explicit rpcUrl without chainId (e.g. unit tests), verify on Base only
+  const baseSpec = SUPPORTED_USDC_CHAINS[BASE_MAINNET_CHAIN_ID]!;
+  if (params.rpcUrl) {
+    const receipt = await fetchReceiptForChain(baseSpec, params.txHash, params.rpcUrl, fetchFn);
+    if (!receipt) {
+      throw new LidError(
+        'GATE_FAILED',
+        `Transaction ${params.txHash} is not yet confirmed on ${baseSpec.chainName}. Wait a few seconds and retry.`,
+        400,
+      );
+    }
+    return validateReceiptForChain(baseSpec, receipt, params);
+  }
+
+  // Auto-detect chain when chainId is omitted: check Base Mainnet first, then Arbitrum One
+  const arbSpec = SUPPORTED_USDC_CHAINS[ARBITRUM_ONE_CHAIN_ID]!;
+  const baseReceipt = await fetchReceiptForChain(baseSpec, params.txHash, undefined, fetchFn);
+  if (baseReceipt) {
+    return validateReceiptForChain(baseSpec, baseReceipt, params);
+  }
+  const arbReceipt = await fetchReceiptForChain(arbSpec, params.txHash, undefined, fetchFn);
+  if (arbReceipt) {
+    return validateReceiptForChain(arbSpec, arbReceipt, params);
+  }
+
+  throw new LidError(
+    'GATE_FAILED',
+    `Transaction ${params.txHash} is not yet confirmed on Base Mainnet or Arbitrum One. Wait a few seconds and retry.`,
     400,
   );
 }

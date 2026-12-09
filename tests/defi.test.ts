@@ -2,6 +2,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  ARBITRUM_ONE_CHAIN_ID,
+  ARBITRUM_ONE_USDC_ADDRESS,
   BASE_MAINNET_CHAIN_ID,
   BASE_MAINNET_USDC_ADDRESS,
   centsToUsdcAtomic,
@@ -120,6 +122,48 @@ describe('DeFi — Base Mainnet USDC Escrow & On-Chain Settlement Verification',
         fetchFn: makeMockFetch(validReceipt),
       }),
     ).rejects.toThrow(/did not transfer/i);
+
+    // Arbitrum One native USDC receipt verified (explicit chainId + auto-detect fallback)
+    const arbReceipt = {
+      status: '0x1',
+      blockNumber: '0x10a00000',
+      logs: [
+        {
+          address: ARBITRUM_ONE_USDC_ADDRESS,
+          topics: [ERC20_TRANSFER_TOPIC, padAddr(PRINCIPAL_WALLET), padAddr(WORKER_WALLET)],
+          data: `0x${(1_000_000n).toString(16).padStart(64, '0')}`, // 1.00 USDC
+        },
+      ],
+    };
+
+    const arbVerified = await verifyBaseMainnetUsdcTransfer({
+      txHash: FAKE_TX_HASH,
+      chainId: ARBITRUM_ONE_CHAIN_ID,
+      expectedRecipient: WORKER_WALLET,
+      expectedMinAtomicUsdc: 1_000_000n,
+      fetchFn: makeMockFetch(arbReceipt),
+    });
+    expect(arbVerified.chainId).toBe(ARBITRUM_ONE_CHAIN_ID);
+    expect(arbVerified.usdcAddress).toBe(ARBITRUM_ONE_USDC_ADDRESS);
+    expect(arbVerified.explorerUrl).toBe(`https://arbiscan.io/tx/${FAKE_TX_HASH}`);
+
+    // Auto-detect Arbitrum when chainId is omitted and Base returns null
+    const multiChainFetch = (async (url: string | URL) => {
+      const isArb = String(url).includes('arbitrum');
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: isArb ? arbReceipt : null }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as unknown as typeof fetch;
+
+    const autoDetected = await verifyBaseMainnetUsdcTransfer({
+      txHash: FAKE_TX_HASH,
+      expectedRecipient: WORKER_WALLET,
+      expectedMinAtomicUsdc: 1_000_000n,
+      fetchFn: multiChainFetch,
+    });
+    expect(autoDetected.chainId).toBe(ARBITRUM_ONE_CHAIN_ID);
+    expect(autoDetected.explorerUrl).toBe(`https://arbiscan.io/tx/${FAKE_TX_HASH}`);
   });
 
   it('enforces on-chain Base Mainnet USDC verification and anti-replay protection in approveTask', async () => {

@@ -8,6 +8,14 @@ export const BASE_CHAIN_ID_HEX = '0x2105'; // 8453 (Base Mainnet)
 export const BASE_USDC_ADDRESS = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
 export const BASE_EXPLORER_URL = 'https://basescan.org';
 export const BASE_PUBLIC_RPC_URL = 'https://mainnet.base.org';
+
+export const ARBITRUM_CHAIN_ID_NUM = 42161;
+export const ARBITRUM_CHAIN_ID_HEX = '0xa4b1'; // 42161 (Arbitrum One)
+export const ARBITRUM_USDC_ADDRESS = '0xaf88d065e77c8cC2239327C5EDb3A432268e5831';
+export const ARBITRUM_USDCE_ADDRESS = '0xFF970A61A04b1cA14834A43f5dE4533eBDDB5CC8';
+export const ARBITRUM_EXPLORER_URL = 'https://arbiscan.io';
+export const ARBITRUM_PUBLIC_RPC_URL = 'https://arb1.arbitrum.io/rpc';
+
 const WC_PROJECT_ID_STORAGE_KEY = 'lid_wc_project_id';
 const WALLET_STORAGE_KEY = 'lid_v01_connected_wallet';
 
@@ -76,6 +84,10 @@ export interface ConnectedWallet {
   chainIdHex: string;
   usdcBalanceFormatted: string;
   ethBalanceFormatted: string;
+  baseUsdcFormatted?: string;
+  baseEthFormatted?: string;
+  arbUsdcFormatted?: string;
+  arbEthFormatted?: string;
   walletName: string;
   signature: string;
   signedAt: string;
@@ -114,6 +126,10 @@ function persistWalletState(wallet: ConnectedWallet | null): void {
         chainIdHex: wallet.chainIdHex,
         usdcBalanceFormatted: wallet.usdcBalanceFormatted,
         ethBalanceFormatted: wallet.ethBalanceFormatted,
+        baseUsdcFormatted: wallet.baseUsdcFormatted,
+        baseEthFormatted: wallet.baseEthFormatted,
+        arbUsdcFormatted: wallet.arbUsdcFormatted,
+        arbEthFormatted: wallet.arbEthFormatted,
         walletName: wallet.walletName,
         signature: wallet.signature,
         signedAt: wallet.signedAt,
@@ -448,19 +464,43 @@ function notifyBalanceListeners(): void {
 export async function refreshWalletBalances(): Promise<ConnectedWallet | null> {
   const current = cachedWallet;
   if (!current) return null;
-  const [usdcResult, ethResult] = await Promise.allSettled([
-    fetchBaseUsdcBalance(activeProvider, current.address),
-    fetchBaseEthBalance(activeProvider, current.address),
-  ]);
+
+  const snap = await fetchMultiChainBalances(current.address);
   if (!cachedWallet || cachedWallet.address.toLowerCase() !== current.address.toLowerCase()) {
     return cachedWallet;
   }
+
+  const baseUsdcFmt = formatUsdcAtomic(snap.baseUsdcAtomic);
+  const baseEthFmt = formatEthWei(snap.baseEthWei);
+  const arbTotalUsdcAtomic = snap.arbNativeUsdcAtomic + snap.arbUsdceAtomic;
+  const arbUsdcFmt = formatUsdcAtomic(arbTotalUsdcAtomic);
+  const arbEthFmt = formatEthWei(snap.arbEthWei);
+
+  let usdcBalanceFormatted = baseUsdcFmt;
+  let ethBalanceFormatted = baseEthFmt;
+
+  if (arbTotalUsdcAtomic > 0n && snap.baseUsdcAtomic === 0n) {
+    usdcBalanceFormatted = `${arbUsdcFmt} (Arb)`;
+    ethBalanceFormatted = `${arbEthFmt} (Arb)`;
+  } else if (snap.baseUsdcAtomic > 0n && arbTotalUsdcAtomic > 0n) {
+    usdcBalanceFormatted = formatUsdcAtomic(snap.baseUsdcAtomic + arbTotalUsdcAtomic);
+    ethBalanceFormatted = snap.arbEthWei > snap.baseEthWei ? `${arbEthFmt} (Arb)` : `${baseEthFmt} (Base)`;
+  } else if (snap.baseUsdcAtomic > 0n) {
+    usdcBalanceFormatted = `${baseUsdcFmt} (Base)`;
+    ethBalanceFormatted = `${baseEthFmt} (Base)`;
+  } else if (snap.arbEthWei > 0n && snap.baseEthWei === 0n) {
+    usdcBalanceFormatted = `${arbUsdcFmt} (Arb)`;
+    ethBalanceFormatted = `${arbEthFmt} (Arb)`;
+  }
+
   const next: ConnectedWallet = {
     ...cachedWallet,
-    usdcBalanceFormatted:
-      usdcResult.status === 'fulfilled' ? usdcResult.value : cachedWallet.usdcBalanceFormatted,
-    ethBalanceFormatted:
-      ethResult.status === 'fulfilled' ? ethResult.value : cachedWallet.ethBalanceFormatted,
+    usdcBalanceFormatted,
+    ethBalanceFormatted,
+    baseUsdcFormatted: baseUsdcFmt,
+    baseEthFormatted: baseEthFmt,
+    arbUsdcFormatted: arbUsdcFmt,
+    arbEthFormatted: arbEthFmt,
   };
   setCachedWallet(next);
   notifyBalanceListeners();
@@ -503,7 +543,7 @@ async function silentlyReattachProvider(expectedAddress: string): Promise<void> 
 /**
  * Restores a previously connected wallet from localStorage (or from the active
  * wallet-authenticated PrincipalSession) so refreshing the browser keeps the
- * wallet connected and automatically refreshes live Base Mainnet balances.
+ * wallet connected and automatically refreshes live Base + Arbitrum balances.
  */
 export function restoreWalletSession(fallbackWalletAddress?: string): ConnectedWallet | null {
   if (cachedWallet) return cachedWallet;
@@ -520,6 +560,10 @@ export function restoreWalletSession(fallbackWalletAddress?: string): ConnectedW
           chainIdHex: parsed.chainIdHex ?? BASE_CHAIN_ID_HEX,
           usdcBalanceFormatted: parsed.usdcBalanceFormatted ?? '0.00 USDC',
           ethBalanceFormatted: parsed.ethBalanceFormatted ?? '0.0000 ETH',
+          baseUsdcFormatted: parsed.baseUsdcFormatted,
+          baseEthFormatted: parsed.baseEthFormatted,
+          arbUsdcFormatted: parsed.arbUsdcFormatted,
+          arbEthFormatted: parsed.arbEthFormatted,
           walletName: parsed.walletName ?? 'Web3 Wallet',
           signature: parsed.signature ?? 'verified-session',
           signedAt: parsed.signedAt ?? new Date().toISOString(),
@@ -656,6 +700,7 @@ async function connectMetaMaskSdk(
     api: {
       supportedNetworks: {
         '0x2105': BASE_PUBLIC_RPC_URL,
+        '0xa4b1': ARBITRUM_PUBLIC_RPC_URL,
         '0x1': 'https://ethereum-rpc.publicnode.com',
       },
     },
@@ -678,7 +723,7 @@ async function connectMetaMaskSdk(
   onStatus('Approve Connect & Sign in your MetaMask app…');
   const result = await client.connectAndSign({
     message: challenge.message,
-    chainIds: ['0x2105'],
+    chainIds: ['0x2105', '0xa4b1'],
   });
 
   const address = result.accounts?.[0];
@@ -710,22 +755,22 @@ async function connectMetaMaskSdk(
   return cachedWallet!;
 }
 
-async function basePublicRpc<T>(method: string, params: unknown[]): Promise<T> {
+async function chainPublicRpc<T>(rpcUrl: string, method: string, params: unknown[]): Promise<T> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4500);
+  const timer = setTimeout(() => controller.abort(), 5000);
   try {
-    const res = await fetch(BASE_PUBLIC_RPC_URL, {
+    const res = await fetch(rpcUrl, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
       signal: controller.signal,
     });
     if (!res.ok) {
-      throw new Error(`Base RPC HTTP ${res.status}`);
+      throw new Error(`RPC HTTP ${res.status}`);
     }
     const json = (await res.json()) as { result?: T; error?: { message?: string } };
     if (json.error) {
-      throw new Error(json.error.message ?? 'Base RPC error');
+      throw new Error(json.error.message ?? 'RPC error');
     }
     return json.result as T;
   } finally {
@@ -733,14 +778,44 @@ async function basePublicRpc<T>(method: string, params: unknown[]): Promise<T> {
   }
 }
 
-export async function ensureBaseMainnet(provider: Eip1193Provider): Promise<void> {
+async function basePublicRpc<T>(method: string, params: unknown[]): Promise<T> {
+  return chainPublicRpc<T>(BASE_PUBLIC_RPC_URL, method, params);
+}
+
+interface EvmChainMetadata {
+  chainId: number;
+  chainIdHex: string;
+  chainName: string;
+  rpcUrl: string;
+  explorerUrl: string;
+}
+
+const EVM_CHAINS: Record<number, EvmChainMetadata> = {
+  [BASE_CHAIN_ID_NUM]: {
+    chainId: BASE_CHAIN_ID_NUM,
+    chainIdHex: BASE_CHAIN_ID_HEX,
+    chainName: 'Base',
+    rpcUrl: BASE_PUBLIC_RPC_URL,
+    explorerUrl: BASE_EXPLORER_URL,
+  },
+  [ARBITRUM_CHAIN_ID_NUM]: {
+    chainId: ARBITRUM_CHAIN_ID_NUM,
+    chainIdHex: ARBITRUM_CHAIN_ID_HEX,
+    chainName: 'Arbitrum One',
+    rpcUrl: ARBITRUM_PUBLIC_RPC_URL,
+    explorerUrl: ARBITRUM_EXPLORER_URL,
+  },
+};
+
+export async function ensureEvmChain(provider: Eip1193Provider, chainId: number): Promise<void> {
+  const meta = EVM_CHAINS[chainId] ?? EVM_CHAINS[BASE_CHAIN_ID_NUM]!;
   const currentChain = (await provider.request({ method: 'eth_chainId' })) as string;
-  if (currentChain?.toLowerCase() === BASE_CHAIN_ID_HEX) return;
+  if (currentChain?.toLowerCase() === meta.chainIdHex) return;
 
   try {
     await provider.request({
       method: 'wallet_switchEthereumChain',
-      params: [{ chainId: BASE_CHAIN_ID_HEX }],
+      params: [{ chainId: meta.chainIdHex }],
     });
   } catch (err) {
     const code = (err as { code?: number })?.code;
@@ -749,22 +824,72 @@ export async function ensureBaseMainnet(provider: Eip1193Provider): Promise<void
         method: 'wallet_addEthereumChain',
         params: [
           {
-            chainId: BASE_CHAIN_ID_HEX,
-            chainName: 'Base',
+            chainId: meta.chainIdHex,
+            chainName: meta.chainName,
             nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
-            rpcUrls: [BASE_PUBLIC_RPC_URL],
-            blockExplorerUrls: [BASE_EXPLORER_URL],
+            rpcUrls: [meta.rpcUrl],
+            blockExplorerUrls: [meta.explorerUrl],
           },
         ],
       });
     } else {
-      throw new Error('Please switch your wallet network to Base Mainnet (Chain ID 8453).');
+      throw new Error(`Please switch your wallet network to ${meta.chainName} (Chain ID ${meta.chainId}).`);
     }
   }
 }
 
+export async function ensureBaseMainnet(provider: Eip1193Provider): Promise<void> {
+  return ensureEvmChain(provider, BASE_CHAIN_ID_NUM);
+}
+
 function pad32(hexWithoutPrefix: string): string {
   return hexWithoutPrefix.toLowerCase().padStart(64, '0');
+}
+
+function formatUsdcAtomic(atomic: bigint): string {
+  const whole = atomic / 1_000_000n;
+  const cents = (atomic % 1_000_000n) / 10_000n;
+  return `${whole.toLocaleString('en-US')}.${String(cents).padStart(2, '0')} USDC`;
+}
+
+function formatEthWei(wei: bigint): string {
+  const whole = wei / 1_000_000_000_000_000_000n;
+  const frac4 = (wei % 1_000_000_000_000_000_000n) / 100_000_000_000_000n;
+  return `${whole.toLocaleString('en-US')}.${String(frac4).padStart(4, '0')} ETH`;
+}
+
+async function fetchMultiChainBalances(address: string): Promise<{
+  baseUsdcAtomic: bigint;
+  baseEthWei: bigint;
+  arbNativeUsdcAtomic: bigint;
+  arbUsdceAtomic: bigint;
+  arbEthWei: bigint;
+}> {
+  const balCallData = `0x70a08231${pad32(address.replace(/^0x/, ''))}`;
+  const [baseUsdcRes, baseEthRes, arbNativeRes, arbUsdceRes, arbEthRes] = await Promise.allSettled([
+    chainPublicRpc<string>(BASE_PUBLIC_RPC_URL, 'eth_call', [{ to: BASE_USDC_ADDRESS, data: balCallData }, 'latest']),
+    chainPublicRpc<string>(BASE_PUBLIC_RPC_URL, 'eth_getBalance', [address, 'latest']),
+    chainPublicRpc<string>(ARBITRUM_PUBLIC_RPC_URL, 'eth_call', [{ to: ARBITRUM_USDC_ADDRESS, data: balCallData }, 'latest']),
+    chainPublicRpc<string>(ARBITRUM_PUBLIC_RPC_URL, 'eth_call', [{ to: ARBITRUM_USDCE_ADDRESS, data: balCallData }, 'latest']),
+    chainPublicRpc<string>(ARBITRUM_PUBLIC_RPC_URL, 'eth_getBalance', [address, 'latest']),
+  ]);
+
+  const toBigInt = (res: PromiseSettledResult<string>): bigint => {
+    if (res.status !== 'fulfilled' || !res.value || res.value === '0x') return 0n;
+    try {
+      return BigInt(res.value);
+    } catch {
+      return 0n;
+    }
+  };
+
+  return {
+    baseUsdcAtomic: toBigInt(baseUsdcRes),
+    baseEthWei: toBigInt(baseEthRes),
+    arbNativeUsdcAtomic: toBigInt(arbNativeRes),
+    arbUsdceAtomic: toBigInt(arbUsdceRes),
+    arbEthWei: toBigInt(arbEthRes),
+  };
 }
 
 export async function fetchBaseUsdcBalance(
@@ -784,9 +909,7 @@ export async function fetchBaseUsdcBalance(
     }
   }
   const atomic = BigInt(raw && raw !== '0x' ? raw : '0x0');
-  const whole = atomic / 1_000_000n;
-  const cents = (atomic % 1_000_000n) / 10_000n;
-  return `${whole.toLocaleString('en-US')}.${String(cents).padStart(2, '0')} USDC`;
+  return formatUsdcAtomic(atomic);
 }
 
 export async function fetchBaseEthBalance(
@@ -805,9 +928,7 @@ export async function fetchBaseEthBalance(
     }
   }
   const wei = BigInt(raw && raw !== '0x' ? raw : '0x0');
-  const whole = wei / 1_000_000_000_000_000_000n;
-  const frac4 = (wei % 1_000_000_000_000_000_000n) / 100_000_000_000_000n;
-  return `${whole.toLocaleString('en-US')}.${String(frac4).padStart(4, '0')} ETH`;
+  return formatEthWei(wei);
 }
 
 export async function connectAndSignWithProvider(
@@ -935,7 +1056,7 @@ export async function openWalletPickerModal(
           <div class="hl-modal-head">
             <div>
               <h3 id="wallet-modal-title">Wallet Connected</h3>
-              <p class="hl-modal-sub">${escapeHtml(existing.walletName)} &middot; Base Mainnet (8453) &middot; <span class="hl-mint-text">${hasLiveSigner ? 'Live Signer Ready' : 'Session Restored'}</span></p>
+              <p class="hl-modal-sub">${escapeHtml(existing.walletName)} &middot; Base &amp; Arbitrum One &middot; <span class="hl-mint-text">${hasLiveSigner ? 'Live Signer Ready' : 'Session Restored'}</span></p>
             </div>
             <button id="wallet-modal-close" class="hl-close-btn" type="button" aria-label="Close">&times;</button>
           </div>
@@ -946,12 +1067,12 @@ export async function openWalletPickerModal(
               <strong class="mono">${escapeHtml(existing.address)}</strong>
             </div>
             <div class="hl-kv">
-              <span>Base USDC</span>
-              <strong id="wallet-modal-usdc" class="mono hl-mint-text">${escapeHtml(existing.usdcBalanceFormatted)}</strong>
+              <span>Base Mainnet</span>
+              <strong id="wallet-modal-base" class="mono hl-mint-text">${escapeHtml(existing.baseUsdcFormatted ?? existing.usdcBalanceFormatted)} &middot; ${escapeHtml(existing.baseEthFormatted ?? existing.ethBalanceFormatted)}</strong>
             </div>
             <div class="hl-kv">
-              <span>Base ETH</span>
-              <strong id="wallet-modal-eth" class="mono">${escapeHtml(existing.ethBalanceFormatted)}</strong>
+              <span>Arbitrum One</span>
+              <strong id="wallet-modal-arb" class="mono hl-mint-text">${escapeHtml(existing.arbUsdcFormatted ?? '… USDC')} &middot; ${escapeHtml(existing.arbEthFormatted ?? '… ETH')}</strong>
             </div>
             <div class="hl-kv">
               <span>Sign Proof</span>
@@ -963,6 +1084,7 @@ export async function openWalletPickerModal(
             ${!hasLiveSigner ? `<button id="btn-reconnect-signer" class="hl-primary-btn" type="button">Reconnect Signer</button>` : ''}
             <button id="btn-refresh-modal-bal" class="hl-action-btn" type="button">Refresh Balance</button>
             <button id="btn-copy-wallet-addr" class="hl-action-btn" type="button">Copy Address</button>
+            <a class="hl-action-btn" href="${ARBITRUM_EXPLORER_URL}/address/${encodeURIComponent(existing.address)}" target="_blank" rel="noopener noreferrer">Arbiscan &#8599;</a>
             <a class="hl-action-btn" href="${BASE_EXPLORER_URL}/address/${encodeURIComponent(existing.address)}" target="_blank" rel="noopener noreferrer">BaseScan &#8599;</a>
             <button id="btn-disconnect-wallet" class="hl-action-btn hl-danger-btn" type="button">Disconnect</button>
           </div>
@@ -973,10 +1095,14 @@ export async function openWalletPickerModal(
 
       const syncModalBalances = (updated: ConnectedWallet | null) => {
         if (!updated) return;
-        const usdcEl = backdrop.querySelector('#wallet-modal-usdc');
-        const ethEl = backdrop.querySelector('#wallet-modal-eth');
-        if (usdcEl) usdcEl.textContent = updated.usdcBalanceFormatted;
-        if (ethEl) ethEl.textContent = updated.ethBalanceFormatted;
+        const baseEl = backdrop.querySelector('#wallet-modal-base');
+        const arbEl = backdrop.querySelector('#wallet-modal-arb');
+        if (baseEl) {
+          baseEl.textContent = `${updated.baseUsdcFormatted ?? updated.usdcBalanceFormatted} · ${updated.baseEthFormatted ?? updated.ethBalanceFormatted}`;
+        }
+        if (arbEl) {
+          arbEl.textContent = `${updated.arbUsdcFormatted ?? '0.00 USDC'} · ${updated.arbEthFormatted ?? '0.0000 ETH'}`;
+        }
       };
 
       void refreshWalletBalances().then(syncModalBalances).catch(() => {});
@@ -1404,15 +1530,16 @@ export async function connectBaseWallet(opts?: {
 }
 
 /**
- * Prompts the Principal's connected wallet to send real ERC-20 USDC on Base Mainnet
+ * Prompts the Principal's connected wallet to send real ERC-20 USDC on whichever
+ * supported chain holds the required funds (Base Mainnet 8453 or Arbitrum One 42161)
  * directly to the worker's verified wallet address, then waits for on-chain confirmation.
  */
 export async function sendBaseMainnetUsdc(
   recipientAddress: string,
   amountMinorCents: number,
-): Promise<{ txHash: string; explorerUrl: string }> {
+): Promise<{ txHash: string; explorerUrl: string; chainId: number; chainName: string }> {
   if (!/^0x[a-fA-F0-9]{40}$/.test(recipientAddress)) {
-    throw new Error(`Invalid recipient Base wallet address: ${recipientAddress}`);
+    throw new Error(`Invalid recipient EVM wallet address: ${recipientAddress}`);
   }
 
   let wallet = cachedWallet;
@@ -1422,9 +1549,9 @@ export async function sendBaseMainnetUsdc(
   if (!wallet || !activeProvider) {
     wallet = await connectBaseWallet({
       forceReconnect: true,
-      promptTitle: 'Authorize Base USDC Payout',
+      promptTitle: 'Authorize USDC Payout',
       promptSubtitle:
-        'Select your wallet to reconnect your live signer and confirm this Base Mainnet USDC transfer.',
+        'Select your wallet to reconnect your live signer and confirm this Base or Arbitrum USDC transfer.',
     });
   }
   const provider = activeProvider;
@@ -1436,41 +1563,48 @@ export async function sendBaseMainnetUsdc(
 
   const amountAtomic = BigInt(amountMinorCents) * 10_000n;
 
-  // Pre-flight on-chain balance check on Base Mainnet so users get a clear message instead of a silent failure
-  try {
-    const balanceData = `0x70a08231${pad32(wallet.address.replace(/^0x/, ''))}`;
-    const [rawUsdc, rawEth] = await Promise.all([
-      basePublicRpc<string>('eth_call', [{ to: BASE_USDC_ADDRESS, data: balanceData }, 'latest']),
-      basePublicRpc<string>('eth_getBalance', [wallet.address, 'latest']),
-    ]);
-    const usdcAtomic = BigInt(rawUsdc && rawUsdc !== '0x' ? rawUsdc : '0x0');
-    const ethWei = BigInt(rawEth && rawEth !== '0x' ? rawEth : '0x0');
-    if (usdcAtomic < amountAtomic) {
-      const haveWhole = usdcAtomic / 1_000_000n;
-      const haveCents = (usdcAtomic % 1_000_000n) / 10_000n;
-      const needWhole = amountAtomic / 1_000_000n;
-      const needCents = (amountAtomic % 1_000_000n) / 10_000n;
+  // Pick whichever chain + official USDC contract has enough balance (Base Mainnet or Arbitrum One)
+  let targetChainId = BASE_CHAIN_ID_NUM;
+  let targetUsdcAddress = BASE_USDC_ADDRESS;
+
+  const snap = await fetchMultiChainBalances(wallet.address).catch(() => null);
+  if (snap) {
+    if (snap.baseUsdcAtomic >= amountAtomic) {
+      targetChainId = BASE_CHAIN_ID_NUM;
+      targetUsdcAddress = BASE_USDC_ADDRESS;
+      if (snap.baseEthWei === 0n && snap.arbNativeUsdcAtomic >= amountAtomic && snap.arbEthWei > 0n) {
+        targetChainId = ARBITRUM_CHAIN_ID_NUM;
+        targetUsdcAddress = ARBITRUM_USDC_ADDRESS;
+      } else if (snap.baseEthWei === 0n && snap.arbUsdceAtomic >= amountAtomic && snap.arbEthWei > 0n) {
+        targetChainId = ARBITRUM_CHAIN_ID_NUM;
+        targetUsdcAddress = ARBITRUM_USDCE_ADDRESS;
+      }
+    } else if (snap.arbNativeUsdcAtomic >= amountAtomic) {
+      targetChainId = ARBITRUM_CHAIN_ID_NUM;
+      targetUsdcAddress = ARBITRUM_USDC_ADDRESS;
+    } else if (snap.arbUsdceAtomic >= amountAtomic) {
+      targetChainId = ARBITRUM_CHAIN_ID_NUM;
+      targetUsdcAddress = ARBITRUM_USDCE_ADDRESS;
+    } else {
+      const needFmt = formatUsdcAtomic(amountAtomic);
+      const baseFmt = formatUsdcAtomic(snap.baseUsdcAtomic);
+      const arbFmt = formatUsdcAtomic(snap.arbNativeUsdcAtomic + snap.arbUsdceAtomic);
       throw new Error(
-        `Insufficient Base Mainnet USDC: wallet ${shortAddress(wallet.address)} has ${haveWhole}.${String(haveCents).padStart(2, '0')} USDC, but this payout needs ${needWhole}.${String(needCents).padStart(2, '0')} USDC.`,
+        `Insufficient USDC: wallet ${shortAddress(wallet.address)} has ${baseFmt} on Base and ${arbFmt} on Arbitrum One, but this payout needs ${needFmt}.`,
       );
     }
-    if (ethWei === 0n) {
+
+    const targetEthWei = targetChainId === ARBITRUM_CHAIN_ID_NUM ? snap.arbEthWei : snap.baseEthWei;
+    if (targetEthWei === 0n) {
+      const chainLabel = targetChainId === ARBITRUM_CHAIN_ID_NUM ? 'Arbitrum One' : 'Base Mainnet';
       throw new Error(
-        `No Base Mainnet ETH for gas: wallet ${shortAddress(wallet.address)} has 0.0000 ETH on Base. Add a tiny amount of Base ETH (~$0.05) to cover gas.`,
+        `No ETH for gas on ${chainLabel}: wallet ${shortAddress(wallet.address)} has 0.0000 ETH on ${chainLabel}. Add a tiny amount of ETH (~$0.05) on ${chainLabel} to cover gas.`,
       );
     }
-  } catch (err) {
-    if (
-      err instanceof Error &&
-      (err.message.startsWith('Insufficient Base Mainnet USDC') ||
-        err.message.startsWith('No Base Mainnet ETH'))
-    ) {
-      throw err;
-    }
-    // Ignore transient RPC lookup failures and let the wallet itself validate
   }
 
-  await ensureBaseMainnet(provider);
+  const targetMeta = EVM_CHAINS[targetChainId]!;
+  await ensureEvmChain(provider, targetChainId);
 
   const data = `0xa9059cbb${pad32(recipientAddress.replace(/^0x/, ''))}${pad32(amountAtomic.toString(16))}`;
 
@@ -1479,7 +1613,7 @@ export async function sendBaseMainnetUsdc(
     params: [
       {
         from: wallet.address,
-        to: BASE_USDC_ADDRESS,
+        to: targetUsdcAddress,
         value: '0x0',
         data,
       },
@@ -1493,9 +1627,11 @@ export async function sendBaseMainnetUsdc(
   for (let i = 0; i < 30; i += 1) {
     let receipt: { status?: string } | null = null;
     try {
-      receipt = await basePublicRpc<{ status?: string } | null>('eth_getTransactionReceipt', [
-        txHash,
-      ]);
+      receipt = await chainPublicRpc<{ status?: string } | null>(
+        targetMeta.rpcUrl,
+        'eth_getTransactionReceipt',
+        [txHash],
+      );
     } catch {
       receipt = (await provider
         .request({
@@ -1507,12 +1643,14 @@ export async function sendBaseMainnetUsdc(
 
     if (receipt) {
       if (receipt.status !== '0x1') {
-        throw new Error(`Transaction reverted on Base Mainnet (${txHash})`);
+        throw new Error(`Transaction reverted on ${targetMeta.chainName} (${txHash})`);
       }
       await refreshWalletBalances().catch(() => {});
       return {
         txHash,
-        explorerUrl: `${BASE_EXPLORER_URL}/tx/${txHash}`,
+        explorerUrl: `${targetMeta.explorerUrl}/tx/${txHash}`,
+        chainId: targetMeta.chainId,
+        chainName: targetMeta.chainName,
       };
     }
     await new Promise((r) => setTimeout(r, 1500));
@@ -1520,6 +1658,8 @@ export async function sendBaseMainnetUsdc(
 
   return {
     txHash,
-    explorerUrl: `${BASE_EXPLORER_URL}/tx/${txHash}`,
+    explorerUrl: `${targetMeta.explorerUrl}/tx/${txHash}`,
+    chainId: targetMeta.chainId,
+    chainName: targetMeta.chainName,
   };
 }

@@ -2094,6 +2094,7 @@ export class LidService {
         txHash: input.onChainTxHash,
         expectedRecipient: worker.walletAddress,
         expectedMinAtomicUsdc: centsToUsdcAtomic(immediateMinor),
+        chainId: input.chainId,
       });
     }
 
@@ -2209,8 +2210,9 @@ export class LidService {
       const baseReason = input.note
         ? `Principal 1-Tap approval (${input.note})`
         : `Principal 1-Tap approval for role "${taskRow.role_slug}"`;
+      const chainLabel = onChainProof?.chainId === 42161 ? 'Arbitrum One' : 'Base Mainnet';
       const reason = onChainProof
-        ? `${baseReason} | Base Mainnet USDC tx: ${onChainProof.explorerUrl}`
+        ? `${baseReason} | ${chainLabel} USDC tx: ${onChainProof.explorerUrl}`
         : baseReason;
 
       const settled = this.settleCompletedTaskTx({

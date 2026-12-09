@@ -382,6 +382,7 @@ export const ApproveTaskRequestSchema = z.object({
   submissionId: z.string().min(1).optional(),
   note: z.string().max(500).optional(),
   onChainTxHash: TxHashSchema.optional(),
+  chainId: z.union([z.literal(8453), z.literal(42161)]).optional(),
   idempotencyKey: z.string().min(1).max(255).optional(),
 });
 export type ApproveTaskRequest = z.infer<typeof ApproveTaskRequestSchema>;

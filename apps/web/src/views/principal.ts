@@ -743,9 +743,15 @@ export async function renderPrincipalView(
                     <tbody>
                       ${org.ledger
                         .map((e) => {
-                          const baseScanMatch = e.reason.match(/https:\/\/basescan\.org\/tx\/0x[a-fA-F0-9]{64}/);
-                          const cleanReason = baseScanMatch
-                            ? e.reason.replace(/\s*\|\s*Base Mainnet USDC tx:\s*https:\/\/basescan\.org\/tx\/0x[a-fA-F0-9]{64}/, '')
+                          const explorerMatch = e.reason.match(
+                            /https:\/\/(?:basescan\.org|arbiscan\.io)\/tx\/0x[a-fA-F0-9]{64}/,
+                          );
+                          const isArb = explorerMatch?.[0].includes('arbiscan.io') ?? false;
+                          const cleanReason = explorerMatch
+                            ? e.reason.replace(
+                                /\s*\|\s*(?:Base Mainnet|Arbitrum One) USDC tx:\s*https:\/\/(?:basescan\.org|arbiscan\.io)\/tx\/0x[a-fA-F0-9]{64}/,
+                                '',
+                              )
                             : e.reason;
                           return `
                         <tr>
@@ -755,8 +761,8 @@ export async function renderPrincipalView(
                           <td style="font-size:12px;color:var(--ink-secondary);">
                             ${escapeHtml(cleanReason)}
                             ${
-                              baseScanMatch
-                                ? ` <a href="${escapeHtml(baseScanMatch[0])}" target="_blank" rel="noopener" style="color:var(--accent-blue);font-weight:600;">View on BaseScan &#8599;</a>`
+                              explorerMatch
+                                ? ` <a href="${escapeHtml(explorerMatch[0])}" target="_blank" rel="noopener" style="color:var(--accent-blue);font-weight:600;">View on ${isArb ? 'Arbiscan' : 'BaseScan'} &#8599;</a>`
                                 : ''
                             }
                           </td>
@@ -944,29 +950,34 @@ export async function renderPrincipalView(
         btn.disabled = true;
         try {
           let onChainTxHash: string | undefined;
+          let onChainId: number | undefined;
+          let onChainName = 'Base Mainnet';
           if (currency === 'USDC') {
             if (!workerWallet) {
               throw new Error(
-                'This worker has not registered a Base Mainnet wallet address (0x...). Ask them to register with a wallet address first.',
+                'This worker has not registered a Base/Arbitrum EVM wallet address (0x...). Ask them to register with a wallet address first.',
               );
             }
-            btn.textContent = 'Confirm in Wallet (Base Mainnet)...';
+            btn.textContent = 'Confirm in Wallet (USDC)...';
             const tx = await sendBaseMainnetUsdc(workerWallet, immediateMinor);
             onChainTxHash = tx.txHash;
-            btn.textContent = 'Verifying on Base Mainnet...';
+            onChainId = tx.chainId;
+            onChainName = tx.chainName;
+            btn.textContent = `Verifying on ${onChainName}...`;
           }
 
           await apiRequest('POST', `/v1/tasks/${encodeURIComponent(taskId)}/approve`, {
             principalToken: session.principalAuthToken,
             body: {
               submissionId,
-              note: currency === 'USDC' ? '1-Tap Base Mainnet USDC settlement' : '1-Tap approved by owner',
+              note: currency === 'USDC' ? `1-Tap ${onChainName} USDC settlement` : '1-Tap approved by owner',
               ...(onChainTxHash ? { onChainTxHash } : {}),
+              ...(onChainId ? { chainId: onChainId } : {}),
             },
           });
           showToast(
             currency === 'USDC'
-              ? 'Real Base Mainnet USDC payment verified & settled!'
+              ? `Real ${onChainName} USDC payment verified & settled!`
               : 'Approved & payment released!',
             'success',
           );
