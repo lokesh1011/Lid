@@ -23,8 +23,10 @@ interface RoleDraft {
   jsonSchemaText: string;
 }
 
+type TemplateId = 'blank' | 'code-review' | 'burst-pipe' | 'electrical';
+
 interface OrgDraft {
-  templateId: 'burst-pipe' | 'electrical' | 'custom';
+  templateId: TemplateId;
   currency: 'USD' | 'USDC';
   title: string;
   description: string;
@@ -35,7 +37,7 @@ interface OrgDraft {
   roles: RoleDraft[];
 }
 
-function getTemplate(kind: 'burst-pipe' | 'electrical' | 'custom'): OrgDraft {
+function getTemplate(kind: TemplateId): OrgDraft {
   if (kind === 'burst-pipe') {
     return {
       templateId: 'burst-pipe',
@@ -233,24 +235,103 @@ function getTemplate(kind: 'burst-pipe' | 'electrical' | 'custom'): OrgDraft {
     };
   }
 
+  if (kind === 'code-review') {
+    return {
+      templateId: 'code-review',
+      currency: 'USD',
+      title: 'AI Security PR Triage & Human Sign-Off',
+      description: 'AI agent audits PR diff for bugs/injections; human maintainer reviews and signs off.',
+      budgetCapDollars: 25,
+      ttlHours: 48,
+      autoCloseOnComplete: true,
+      principalPrivateNotes: '',
+      roles: [
+        {
+          slug: 'security-triage-ai',
+          title: 'AI Security & Code Triage',
+          description: 'Analyze code diff and return structured severity, findings, and merge recommendation.',
+          participantKind: 'AI_AGENT',
+          capabilitiesCsv: 'code-review',
+          dependsOn: [],
+          budgetDollars: 5,
+          claimTtlMinutes: 30,
+          requirePrincipalApproval: false,
+          enableGeoOtp: false,
+          targetLat: 37.7749,
+          targetLng: -122.4194,
+          maxDistanceMeters: 150,
+          holdbackPercent: 0,
+          holdbackHours: 24,
+          minTrustScore: 0,
+          exportFieldsCsv: 'severity, findings, safeToMerge',
+          taskPayloadJson: JSON.stringify({ repo: 'lokesh1011/Lid', focus: 'auth and escrow invariants' }, null, 2),
+          jsonSchemaText: JSON.stringify(
+            {
+              type: 'object',
+              required: ['severity', 'findings', 'safeToMerge'],
+              properties: {
+                severity: { type: 'string', enum: ['none', 'low', 'medium', 'high', 'critical'] },
+                findings: { type: 'array', items: { type: 'string' } },
+                safeToMerge: { type: 'boolean' },
+              },
+            },
+            null,
+            2,
+          ),
+        },
+        {
+          slug: 'maintainer-signoff',
+          title: 'Human Maintainer Sign-Off',
+          description: 'Review quarantined AI triage findings and submit final release recommendation.',
+          participantKind: 'HUMAN_WORKER',
+          capabilitiesCsv: 'maintainer-review',
+          dependsOn: ['security-triage-ai'],
+          budgetDollars: 15,
+          claimTtlMinutes: 120,
+          requirePrincipalApproval: true,
+          enableGeoOtp: false,
+          targetLat: 37.7749,
+          targetLng: -122.4194,
+          maxDistanceMeters: 150,
+          holdbackPercent: 0,
+          holdbackHours: 24,
+          minTrustScore: 0,
+          exportFieldsCsv: 'approvedSummary',
+          taskPayloadJson: JSON.stringify({ checklist: ['Verify tests pass', 'Verify safety invariants'] }, null, 2),
+          jsonSchemaText: JSON.stringify(
+            {
+              type: 'object',
+              required: ['approvedSummary'],
+              properties: {
+                approvedSummary: { type: 'string', minLength: 5 },
+              },
+            },
+            null,
+            2,
+          ),
+        },
+      ],
+    };
+  }
+
   return {
-    templateId: 'custom',
+    templateId: 'blank',
     currency: 'USD',
-    title: 'Simple Verified Job',
-    description: 'Single-step job paid only after proof and your 1-tap approval.',
-    budgetCapDollars: 200,
+    title: '',
+    description: '',
+    budgetCapDollars: 10,
     ttlHours: 24,
     autoCloseOnComplete: true,
     principalPrivateNotes: '',
     roles: [
       {
-        slug: 'primary-worker',
-        title: 'Complete Task',
-        description: 'Finish the job and submit a summary for approval.',
-        participantKind: 'HUMAN_WORKER',
-        capabilitiesCsv: 'general-contractor',
+        slug: 'step-1',
+        title: '',
+        description: '',
+        participantKind: 'AI_AGENT',
+        capabilitiesCsv: 'general',
         dependsOn: [],
-        budgetDollars: 180,
+        budgetDollars: 5,
         claimTtlMinutes: 60,
         requirePrincipalApproval: true,
         enableGeoOtp: false,
@@ -260,15 +341,14 @@ function getTemplate(kind: 'burst-pipe' | 'electrical' | 'custom'): OrgDraft {
         holdbackPercent: 0,
         holdbackHours: 24,
         minTrustScore: 0,
-        exportFieldsCsv: 'summary, completed',
-        taskPayloadJson: JSON.stringify({ instructions: 'Complete scoped work and submit summary.' }, null, 2),
+        exportFieldsCsv: 'summary',
+        taskPayloadJson: '{}',
         jsonSchemaText: JSON.stringify(
           {
             type: 'object',
-            required: ['summary', 'completed'],
+            required: ['summary'],
             properties: {
               summary: { type: 'string', minLength: 5 },
-              completed: { type: 'boolean', const: true },
             },
           },
           null,
@@ -279,7 +359,19 @@ function getTemplate(kind: 'burst-pipe' | 'electrical' | 'custom'): OrgDraft {
   };
 }
 
-let draft: OrgDraft = getTemplate('burst-pipe');
+function toKebabSlug(value: string, fallbackIndex: number): string {
+  const cleaned = value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60);
+  if (/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(cleaned) && cleaned.length >= 2) {
+    return cleaned;
+  }
+  return `step-${fallbackIndex + 1}`;
+}
+
+let draft: OrgDraft = getTemplate('blank');
 
 export function renderCreateOrgView(
   container: HTMLElement,
@@ -315,11 +407,19 @@ export function renderCreateOrgView(
         <div class="page-header">
           <div>
             <h1>Create a Job</h1>
-            <p>Start with a template or customize your steps. Unused budget refunds automatically.</p>
+            <p>Build any custom AI or human job from scratch, or pick a starter template below. Unused budget refunds automatically.</p>
           </div>
         </div>
 
         <div class="template-grid">
+          <button class="template-card ${draft.templateId === 'blank' ? 'selected' : ''}" data-template="blank" type="button">
+            <strong>Custom Job (Start from Scratch)</strong>
+            <span>Any title, steps, or budget (from \$0.01) &middot; AI or Human</span>
+          </button>
+          <button class="template-card ${draft.templateId === 'code-review' ? 'selected' : ''}" data-template="code-review" type="button">
+            <strong>AI Code Review + Human Sign-Off</strong>
+            <span>\$25 cap &middot; 2 steps (AI Triage &rarr; Maintainer)</span>
+          </button>
           <button class="template-card ${draft.templateId === 'burst-pipe' ? 'selected' : ''}" data-template="burst-pipe" type="button">
             <strong>Burst Pipe + Insurance Claim</strong>
             <span>\$650 cap &middot; 3 steps (AI &rarr; Plumber &rarr; AI)</span>
@@ -327,10 +427,6 @@ export function renderCreateOrgView(
           <button class="template-card ${draft.templateId === 'electrical' ? 'selected' : ''}" data-template="electrical" type="button">
             <strong>Electrical Panel Repair</strong>
             <span>\$500 cap &middot; 2 steps (Electrician &rarr; Permit AI)</span>
-          </button>
-          <button class="template-card ${draft.templateId === 'custom' ? 'selected' : ''}" data-template="custom" type="button">
-            <strong>Simple Single-Step Job</strong>
-            <span>\$200 cap &middot; 1 step (Human or AI)</span>
           </button>
         </div>
 
@@ -356,12 +452,12 @@ export function renderCreateOrgView(
               <div class="form-row-2">
                 <label class="field">
                   Job Title
-                  <input id="org-title" type="text" value="${escapeHtml(draft.title)}" required />
+                  <input id="org-title" type="text" value="${escapeHtml(draft.title)}" placeholder="e.g. Research Top AI Frameworks or Audit API Route" minlength="3" required />
                 </label>
                 <div class="form-row-2">
                   <label class="field">
                     Max Budget Cap (${draft.currency})
-                    <input id="org-cap" type="number" min="1" step="1" value="${draft.budgetCapDollars}" required />
+                    <input id="org-cap" type="number" min="0.01" step="0.01" value="${draft.budgetCapDollars}" required />
                   </label>
                   <label class="field">
                     Auto-Expire After (Hours)
@@ -372,18 +468,18 @@ export function renderCreateOrgView(
 
               <label class="field">
                 What needs to be done?
-                <input id="org-desc" type="text" value="${escapeHtml(draft.description)}" />
+                <input id="org-desc" type="text" value="${escapeHtml(draft.description)}" placeholder="Describe the goal and deliverables for your job..." />
               </label>
 
               <div>
                 <div style="display:flex;justify-content:space-between;font-size:12.5px;font-weight:600;flex-wrap:wrap;gap:6px;">
-                  <span>Steps total: <span class="mono">${formatCents(totalRolesMinor)}</span> of <span class="mono">${formatCents(capMinor)}</span></span>
-                  <span style="color:${overBudget ? 'var(--accent-crimson)' : 'var(--accent-emerald)'};">
+                  <span id="budget-steps-label">Steps total: <span class="mono">${formatCents(totalRolesMinor)}</span> of <span class="mono">${formatCents(capMinor)}</span></span>
+                  <span id="budget-buffer-label" style="color:${overBudget ? 'var(--accent-crimson)' : 'var(--accent-emerald)'};">
                     ${overBudget ? `Over cap by ${formatCents(Math.abs(contingencyMinor))}` : `${formatCents(contingencyMinor)} safety buffer (auto-refunds)`}
                   </span>
                 </div>
                 <div class="budget-meter">
-                  <div class="budget-meter-fill ${overBudget ? 'over' : ''}" style="width:${pct}%"></div>
+                  <div id="budget-meter-fill" class="budget-meter-fill ${overBudget ? 'over' : ''}" style="width:${pct}%"></div>
                 </div>
               </div>
             </div>
@@ -407,7 +503,7 @@ export function renderCreateOrgView(
                       <div class="job-step-head">
                         <div class="job-step-title-wrap">
                           <div class="job-step-num">${idx + 1}</div>
-                          <strong>${escapeHtml(role.title)}</strong>
+                          <strong>${escapeHtml(role.title || `Step ${idx + 1}`)}</strong>
                         </div>
                         ${
                           draft.roles.length > 1
@@ -419,7 +515,7 @@ export function renderCreateOrgView(
                       <div class="form-row-3">
                         <label class="field">
                           Step Name
-                          <input data-rf="title" data-idx="${idx}" type="text" value="${escapeHtml(role.title)}" required />
+                          <input data-rf="title" data-idx="${idx}" type="text" value="${escapeHtml(role.title)}" placeholder="e.g. Research & Summarize" minlength="2" required />
                         </label>
                         <label class="field">
                           Who Does It?
@@ -429,14 +525,14 @@ export function renderCreateOrgView(
                           </select>
                         </label>
                         <label class="field">
-                          Pay for This Step (USD)
-                          <input data-rf="budgetDollars" data-idx="${idx}" type="number" min="1" step="1" value="${role.budgetDollars}" required />
+                          Pay for This Step (${draft.currency})
+                          <input data-rf="budgetDollars" data-idx="${idx}" type="number" min="0.01" step="0.01" value="${role.budgetDollars}" required />
                         </label>
                       </div>
 
                       <label class="field">
                         Instructions
-                        <input data-rf="description" data-idx="${idx}" type="text" value="${escapeHtml(role.description)}" required />
+                        <input data-rf="description" data-idx="${idx}" type="text" value="${escapeHtml(role.description)}" placeholder="Tell the AI agent or human worker exactly what to deliver..." required />
                       </label>
 
                       <div class="chip-row">
@@ -555,21 +651,69 @@ export function renderCreateOrgView(
       </main>
     `;
 
-    const syncOrgInputs = () => {
+    const syncAllInputs = () => {
       draft.title = (container.querySelector('#org-title') as HTMLInputElement).value;
       draft.description = (container.querySelector('#org-desc') as HTMLInputElement).value;
       draft.budgetCapDollars = Number((container.querySelector('#org-cap') as HTMLInputElement).value) || 0;
       draft.ttlHours = Number((container.querySelector('#org-ttl') as HTMLInputElement).value) || 24;
+
+      container
+        .querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>('[data-rf]')
+        .forEach((el) => {
+          const idx = Number(el.dataset.idx);
+          const field = el.dataset.rf as keyof RoleDraft;
+          const role = draft.roles[idx];
+          if (!role) return;
+          if (el instanceof HTMLInputElement && el.type === 'checkbox') {
+            (role as unknown as Record<string, unknown>)[field] = el.checked;
+          } else if (el instanceof HTMLInputElement && el.type === 'number') {
+            (role as unknown as Record<string, unknown>)[field] = Number(el.value) || 0;
+          } else {
+            (role as unknown as Record<string, unknown>)[field] = el.value;
+          }
+        });
     };
 
-    container.querySelector('#org-cap')?.addEventListener('change', () => {
-      syncOrgInputs();
-      draw();
-    });
+    const updateBudgetMeter = () => {
+      syncAllInputs();
+      const nextCapMinor = Math.round((draft.budgetCapDollars || 0) * 100);
+      const nextTotalRolesMinor = draft.roles.reduce(
+        (s, r) => s + Math.round((r.budgetDollars || 0) * 100),
+        0,
+      );
+      const nextContingency = nextCapMinor - nextTotalRolesMinor;
+      const nextPct =
+        nextCapMinor > 0 ? Math.min(100, Math.round((nextTotalRolesMinor / nextCapMinor) * 100)) : 100;
+      const nextOver = nextTotalRolesMinor > nextCapMinor;
+
+      const stepsLabel = container.querySelector('#budget-steps-label');
+      if (stepsLabel) {
+        stepsLabel.innerHTML = `Steps total: <span class="mono">${formatCents(nextTotalRolesMinor)}</span> of <span class="mono">${formatCents(nextCapMinor)}</span>`;
+      }
+      const bufLabel = container.querySelector<HTMLElement>('#budget-buffer-label');
+      if (bufLabel) {
+        bufLabel.style.color = nextOver ? 'var(--accent-crimson)' : 'var(--accent-emerald)';
+        bufLabel.textContent = nextOver
+          ? `Over cap by ${formatCents(Math.abs(nextContingency))}`
+          : `${formatCents(nextContingency)} safety buffer (auto-refunds)`;
+      }
+      const fill = container.querySelector<HTMLElement>('#budget-meter-fill');
+      if (fill) {
+        fill.style.width = `${nextPct}%`;
+        fill.classList.toggle('over', nextOver);
+      }
+      const submitBtn = container.querySelector<HTMLButtonElement>('#btn-submit-org');
+      if (submitBtn && !submitBtn.hasAttribute('aria-busy')) {
+        submitBtn.disabled = nextOver || nextCapMinor <= 0;
+        submitBtn.textContent = `Launch Job & Lock ${formatCents(nextCapMinor)}`;
+      }
+    };
+
+    container.querySelector('#org-cap')?.addEventListener('input', updateBudgetMeter);
 
     container.querySelectorAll<HTMLButtonElement>('[data-pay-mode]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        syncOrgInputs();
+        syncAllInputs();
         const mode = btn.dataset.payMode as 'USD' | 'USDC';
         draft.currency = mode;
         if (mode === 'USDC') {
@@ -583,7 +727,7 @@ export function renderCreateOrgView(
     container.querySelectorAll<HTMLButtonElement>('[data-template]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const prevCurrency = draft.currency;
-        draft = getTemplate(btn.dataset.template as 'burst-pipe' | 'electrical' | 'custom');
+        draft = getTemplate(btn.dataset.template as TemplateId);
         draft.currency = prevCurrency;
         if (prevCurrency === 'USDC') {
           for (const r of draft.roles) r.requirePrincipalApproval = true;
@@ -593,8 +737,14 @@ export function renderCreateOrgView(
     });
 
     container.querySelector('#btn-add-role')?.addEventListener('click', () => {
-      syncOrgInputs();
+      syncAllInputs();
       const n = draft.roles.length + 1;
+      const usedDollars = draft.roles.reduce((s, r) => s + (r.budgetDollars || 0), 0);
+      const remainingDollars = Math.max(0, Math.round((draft.budgetCapDollars - usedDollars) * 100) / 100);
+      const defaultStepDollars = remainingDollars >= 1 ? Math.min(remainingDollars, 5) : 1;
+      if (usedDollars + defaultStepDollars > draft.budgetCapDollars) {
+        draft.budgetCapDollars = Math.round((usedDollars + defaultStepDollars) * 100) / 100;
+      }
       draft.roles.push({
         slug: `step-${n}`,
         title: `Step ${n}`,
@@ -602,7 +752,7 @@ export function renderCreateOrgView(
         participantKind: 'AI_AGENT',
         capabilitiesCsv: 'general',
         dependsOn: [],
-        budgetDollars: 50,
+        budgetDollars: defaultStepDollars,
         claimTtlMinutes: 60,
         requirePrincipalApproval: true,
         enableGeoOtp: false,
@@ -625,7 +775,7 @@ export function renderCreateOrgView(
 
     container.querySelectorAll<HTMLButtonElement>('[data-remove-role]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        syncOrgInputs();
+        syncAllInputs();
         const idx = Number(btn.dataset.removeRole);
         const removedSlug = draft.roles[idx]?.slug;
         draft.roles.splice(idx, 1);
@@ -637,8 +787,11 @@ export function renderCreateOrgView(
     });
 
     container.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>('[data-rf]').forEach((el) => {
+      if (el instanceof HTMLInputElement && el.dataset.rf === 'budgetDollars') {
+        el.addEventListener('input', updateBudgetMeter);
+      }
       el.addEventListener('change', () => {
-        syncOrgInputs();
+        syncAllInputs();
         const idx = Number(el.dataset.idx);
         const field = el.dataset.rf as keyof RoleDraft;
         const role = draft.roles[idx];
@@ -649,7 +802,7 @@ export function renderCreateOrgView(
           if (field === 'enableGeoOtp') draw();
         } else if (el instanceof HTMLInputElement && el.type === 'number') {
           (role as unknown as Record<string, unknown>)[field] = Number(el.value);
-          if (field === 'budgetDollars') draw();
+          if (field === 'budgetDollars') updateBudgetMeter();
         } else {
           const prevSlug = role.slug;
           (role as unknown as Record<string, unknown>)[field] = el.value;
@@ -683,12 +836,16 @@ export function renderCreateOrgView(
     container.querySelector('#form-create-org')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       if (isSubmittingOrg) return;
-      syncOrgInputs();
-      const feedback = container.querySelector('#create-org-feedback');
+      syncAllInputs();
+      const feedback = container.querySelector<HTMLElement>('#create-org-feedback');
       const submitBtn = container.querySelector<HTMLButtonElement>('#form-create-org button[type="submit"]');
       const originalSubmitText = submitBtn?.textContent?.trim() || 'Create Job';
       const setErr = (msg: string) => {
-        if (feedback) feedback.innerHTML = `<div class="alert alert-error">${escapeHtml(msg)}</div>`;
+        if (feedback) {
+          feedback.innerHTML = `<div class="alert alert-error">${escapeHtml(msg)}</div>`;
+          feedback.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+        showToast(msg, 'error');
       };
 
       isSubmittingOrg = true;
@@ -699,11 +856,17 @@ export function renderCreateOrgView(
       }
 
       try {
-        const roles = draft.roles.map((r) => {
+        const usedSlugs = new Set<string>();
+        const roles = draft.roles.map((r, idx) => {
           const taskPayload = r.taskPayloadJson.trim() ? JSON.parse(r.taskPayloadJson) : {};
           const jsonSchema = r.jsonSchemaText.trim() ? JSON.parse(r.jsonSchemaText) : undefined;
+          let slug = toKebabSlug(r.slug.trim() || r.title.trim(), idx);
+          while (usedSlugs.has(slug)) {
+            slug = `${slug}-${idx + 1}`;
+          }
+          usedSlugs.add(slug);
           return {
-            slug: r.slug.trim(),
+            slug,
             title: r.title.trim(),
             description: r.description.trim(),
             participantKind: r.participantKind,
