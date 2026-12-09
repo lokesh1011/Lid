@@ -50,8 +50,9 @@ async function startServer() {
     app.use('/favicon.ico', serveStatic({ root: staticRoot }));
 
     const indexHtml = readFileSync(indexHtmlPath, 'utf8');
-    for (const spaRoute of ['/', '/worker', '/worker/*', '/tasks', '/create']) {
+    for (const spaRoute of ['/', '/worker', '/worker/*', '/task/*', '/tasks', '/create']) {
       app.get(spaRoute, (c) => {
+        c.header('Cache-Control', 'no-cache, no-store, must-revalidate');
         c.header(
           'Link',
           '</llms.txt>; rel="alternate"; type="text/markdown", </openapi.json>; rel="describedby"; type="application/json", </.well-known/agent.json>; rel="agent-card"; type="application/json", </.well-known/lid.json>; rel="manifest"; type="application/json"',

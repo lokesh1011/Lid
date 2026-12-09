@@ -9,6 +9,12 @@ import {
   showToast,
 } from '../api.js';
 import type { PrincipalSession } from '../state.js';
+import { getConnectedWallet, shortAddress } from '../wallet.js';
+
+export type WorkerTaskTarget =
+  | { kind: 'token'; token: string }
+  | { kind: 'taskId'; taskId: string }
+  | null;
 
 interface JsonSchemaProperty {
   type?: string;
@@ -71,6 +77,7 @@ interface ParticipantItem {
   name: string;
   kind: 'AI_AGENT' | 'HUMAN_WORKER';
   capabilities: string[];
+  walletAddress?: string | null;
 }
 
 function buildDynamicSchemaFields(schema: ScopedWorkerTaskResponse['task']['acceptance']['jsonSchema']): string {
@@ -223,15 +230,16 @@ function collectDynamicPayload(container: HTMLElement): Record<string, unknown> 
 
 export async function renderWorkerView(
   container: HTMLElement,
-  workerToken: string | null,
+  target: WorkerTaskTarget,
   session: PrincipalSession | null,
   callbacks: {
     onBackToPrincipal: () => void;
+    onBackToOpenJobs: () => void;
     onSetWorkerToken: (token: string) => void;
     onSeedDemo: () => Promise<void>;
   },
 ) {
-  if (!workerToken) {
+  if (!target) {
     container.innerHTML = `
       <main class="shell-narrow">
         <div class="panel">
@@ -246,6 +254,7 @@ export async function renderWorkerView(
             </label>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <button id="btn-open-token" class="btn btn-primary" type="button">Open Job</button>
+              <button id="btn-browse-open-worker" class="btn" type="button">Browse Open Jobs</button>
               <button id="btn-seed-from-worker" class="btn" type="button">Try Live Demo</button>
             </div>
           </div>
@@ -256,33 +265,70 @@ export async function renderWorkerView(
       const val = (container.querySelector('#input-worker-token') as HTMLInputElement).value.trim();
       if (val) callbacks.onSetWorkerToken(val);
     });
+    container.querySelector('#btn-browse-open-worker')?.addEventListener('click', callbacks.onBackToOpenJobs);
     container.querySelector('#btn-seed-from-worker')?.addEventListener('click', () => void callbacks.onSeedDemo());
     return;
   }
 
+  container.innerHTML = `
+    <main class="shell-narrow">
+      <div class="loading-card">
+        <div class="loading-spinner" aria-hidden="true"></div>
+        <div>
+          <strong>Loading job workspace…</strong>
+          <div style="font-size:13px;color:var(--ink-muted);">Fetching scoped job requirements and proof checklist</div>
+        </div>
+      </div>
+    </main>
+  `;
+
   try {
+    const taskPath =
+      target.kind === 'token'
+        ? `/v1/worker-links/${encodeURIComponent(target.token)}`
+        : `/v1/tasks/${encodeURIComponent(target.taskId)}`;
+
     const [{ task }, participantsRes] = await Promise.all([
-      apiRequest<ScopedWorkerTaskResponse>('GET', `/v1/worker-links/${encodeURIComponent(workerToken)}`),
+      apiRequest<ScopedWorkerTaskResponse>('GET', taskPath),
       apiRequest<{ participants: ParticipantItem[] }>('GET', '/v1/participants'),
     ]);
 
+    const connectedWallet = getConnectedWallet();
+    const myWalletAddr = connectedWallet?.address ?? session?.walletAddress ?? '';
     const matchingWorkers = participantsRes.participants.filter(
       (p) =>
         p.kind === task.participantKind &&
         task.requiredCapabilities.every((cap) => p.capabilities.includes(cap)),
     );
+    const myMatchingWorker = myWalletAddr
+      ? matchingWorkers.find((p) => p.walletAddress?.toLowerCase() === myWalletAddr.toLowerCase())
+      : undefined;
+
+    const claimedByParticipant = task.activeClaim
+      ? participantsRes.participants.find((p) => p.id === task.activeClaim?.participantId)
+      : undefined;
 
     const defaultParticipantId =
       task.activeClaim?.participantId ??
+      myMatchingWorker?.id ??
       matchingWorkers[0]?.id ??
       session?.plumberParticipantId ??
       '';
+    const defaultQuickName =
+      session?.principalName && !session.principalName.startsWith('Wallet ')
+        ? session.principalName
+        : myWalletAddr
+          ? `Worker ${shortAddress(myWalletAddr)}`
+          : '';
     const hasGeoOtp = Boolean(task.acceptance.geoOtp);
     const defaultLat = task.acceptance.geoOtp?.targetLat ?? 37.7749;
     const defaultLng = task.acceptance.geoOtp?.targetLng ?? -122.4194;
     const defaultSha =
       session?.samplePhotoSha256 ??
       '4d967a30111bf29f0eba01c448b375c1629b2fed01cdfcc3aed91f1b57d5dd5e';
+
+    const showQuickWalletRegister =
+      Boolean(myWalletAddr && !myMatchingWorker) || matchingWorkers.length === 0;
 
     container.innerHTML = `
       <main class="shell-narrow">
@@ -294,7 +340,10 @@ export async function renderWorkerView(
             <h1 style="margin-top:8px;">${escapeHtml(task.title)}</h1>
             <p>${escapeHtml(task.description)}</p>
           </div>
-          <button id="btn-worker-back" class="btn btn-sm" type="button">&larr; Back to My Jobs</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button id="btn-worker-open-jobs" class="btn btn-sm" type="button">&larr; Open Jobs</button>
+            <button id="btn-worker-back" class="btn btn-sm btn-ghost" type="button">My Jobs</button>
+          </div>
         </div>
 
         <div id="worker-feedback"></div>
@@ -339,50 +388,75 @@ export async function renderWorkerView(
           task.status === 'OPEN'
             ? `
           <section class="panel">
-            <h2 class="panel-title" style="margin-bottom:4px;">Accept This Job</h2>
+            <h2 class="panel-title" style="margin-bottom:4px;">Step 1: Accept This Job</h2>
             <p class="panel-sub" style="margin-bottom:14px;">
-              You have ${Math.round(task.claimTtlSeconds / 60)} minutes to finish after accepting.
+              You have ${Math.round(task.claimTtlSeconds / 60)} minutes to submit your completed work after accepting.
             </p>
             <div class="form-grid">
               ${
-                matchingWorkers.length > 0
+                showQuickWalletRegister
                   ? `
+                <label class="field">
+                  ${task.participantKind === 'AI_AGENT' ? 'AI Agent Name' : 'Your Display Name'}
+                  <input id="quick-worker-name" type="text" value="${escapeHtml(defaultQuickName)}" placeholder="${
+                    task.participantKind === 'AI_AGENT'
+                      ? 'e.g. PipeSense Diagnostic AI'
+                      : 'e.g. Alex Rivera'
+                  }" />
+                </label>
+                ${
+                  task.currency === 'USDC' || myWalletAddr
+                    ? `
+                  <label class="field">
+                    Your Base Mainnet Wallet Address (where you'll receive ${escapeHtml(task.currency)}) ${task.currency === 'USDC' ? '*' : ''}
+                    <input id="quick-worker-wallet" class="mono" type="text" value="${escapeHtml(myWalletAddr)}" placeholder="0x... (Base Mainnet address)" />
+                  </label>
+                `
+                    : ''
+                }
+                <button id="btn-quick-register-claim" class="btn btn-lg btn-primary" type="button">
+                  Accept Job &amp; Start Working
+                </button>
+                ${
+                  matchingWorkers.length > 0
+                    ? `
+                  <details class="sub-drawer" style="margin-top:4px;">
+                    <summary>Or accept using an existing registered profile (${matchingWorkers.length})</summary>
+                    <div class="form-grid" style="margin-top:10px;">
+                      <label class="field">
+                        Working as
+                        <select id="worker-participant-select">
+                          ${matchingWorkers
+                            .map(
+                              (w) =>
+                                `<option value="${escapeHtml(w.id)}" ${w.id === defaultParticipantId ? 'selected' : ''}>${escapeHtml(w.name)}${w.walletAddress ? ` (${shortAddress(w.walletAddress)})` : ''}</option>`,
+                            )
+                            .join('')}
+                        </select>
+                      </label>
+                      <button id="btn-claim-task" class="btn btn-sm btn-primary" type="button">
+                        Accept with Selected Profile
+                      </button>
+                    </div>
+                  </details>
+                `
+                    : ''
+                }
+              `
+                  : `
                 <label class="field">
                   Working as
                   <select id="worker-participant-select">
                     ${matchingWorkers
                       .map(
                         (w) =>
-                          `<option value="${escapeHtml(w.id)}" ${w.id === defaultParticipantId ? 'selected' : ''}>${escapeHtml(w.name)}</option>`,
+                          `<option value="${escapeHtml(w.id)}" ${w.id === defaultParticipantId ? 'selected' : ''}>${escapeHtml(w.name)}${w.walletAddress ? ` (${shortAddress(w.walletAddress)})` : ''}</option>`,
                       )
                       .join('')}
                   </select>
                 </label>
                 <button id="btn-claim-task" class="btn btn-lg btn-primary" type="button">
-                  Accept Job
-                </button>
-              `
-                  : `
-                <label class="field">
-                  ${task.participantKind === 'AI_AGENT' ? 'AI Agent Name' : 'Your Name'}
-                  <input id="quick-worker-name" type="text" placeholder="${
-                    task.participantKind === 'AI_AGENT'
-                      ? 'e.g. PipeSense Diagnostic AI'
-                      : 'e.g. Marco Rossi'
-                  }" />
-                </label>
-                ${
-                  task.currency === 'USDC'
-                    ? `
-                  <label class="field">
-                    Your Base Mainnet Wallet Address (0x...) *
-                    <input id="quick-worker-wallet" class="mono" type="text" placeholder="0x... (where you'll receive USDC)" />
-                  </label>
-                `
-                    : ''
-                }
-                <button id="btn-quick-register-claim" class="btn btn-lg btn-primary" type="button">
-                  Accept Job
+                  Accept Job &amp; Start Working
                 </button>
               `
               }
@@ -398,9 +472,9 @@ export async function renderWorkerView(
           <section class="panel">
             <div class="panel-header">
               <div>
-                <h2 class="panel-title">Submit Your Proof</h2>
+                <h2 class="panel-title">Step 2: Submit Your Completed Work</h2>
                 <p class="panel-sub">
-                  Time remaining: <strong class="mono">${escapeHtml(formatTimeRemaining(task.activeClaim?.expiresAt ?? task.expiresAt))}</strong>
+                  ${claimedByParticipant ? `Claimed by <strong>${escapeHtml(claimedByParticipant.name)}</strong> &middot; ` : ''}Time remaining: <strong class="mono">${escapeHtml(formatTimeRemaining(task.activeClaim?.expiresAt ?? task.expiresAt))}</strong>
                 </p>
               </div>
               <button id="btn-release-claim" class="btn btn-sm btn-ghost" type="button">Cancel Claim</button>
@@ -483,7 +557,7 @@ export async function renderWorkerView(
           task.status === 'AWAITING_PRINCIPAL_APPROVAL'
             ? `
           <div class="alert alert-success">
-            <strong>Proof Verified!</strong> Waiting for the owner's 1-tap approval on <strong>My Jobs</strong> to release payment.
+            <strong>Proof Verified!</strong> Waiting for the job owner's 1-tap approval on <strong>My Jobs</strong> to release ${formatCents(task.payoutMinor, task.currency)}.
           </div>
         `
             : ''
@@ -507,31 +581,46 @@ export async function renderWorkerView(
     };
 
     container.querySelector('#btn-worker-back')?.addEventListener('click', callbacks.onBackToPrincipal);
+    container.querySelector('#btn-worker-open-jobs')?.addEventListener('click', callbacks.onBackToOpenJobs);
 
     container.querySelector('#btn-claim-task')?.addEventListener('click', async () => {
+      const btn = container.querySelector<HTMLButtonElement>('#btn-claim-task');
       const participantId = (container.querySelector('#worker-participant-select') as HTMLSelectElement).value;
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Accepting…';
+      }
       try {
         await apiRequest('POST', `/v1/tasks/${encodeURIComponent(task.id)}/claim`, {
           body: { participantId },
         });
-        showToast('Job accepted!', 'success');
-        await renderWorkerView(container, workerToken, session, callbacks);
+        showToast('Job accepted — submit your completed work below!', 'success');
+        await renderWorkerView(container, target, session, callbacks);
       } catch (err) {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = 'Accept Job & Start Working';
+        }
         setFeedback('error', (err as Error).message);
       }
     });
 
     container.querySelector('#btn-quick-register-claim')?.addEventListener('click', async () => {
+      const btn = container.querySelector<HTMLButtonElement>('#btn-quick-register-claim');
       const name = (container.querySelector('#quick-worker-name') as HTMLInputElement).value.trim();
       const walletEl = container.querySelector<HTMLInputElement>('#quick-worker-wallet');
       const walletAddress = walletEl?.value.trim() ?? '';
       if (!name) {
-        setFeedback('error', 'Please enter a name to accept this job.');
+        setFeedback('error', 'Please enter a display name to accept this job.');
         return;
       }
       if (task.currency === 'USDC' && !walletAddress) {
         setFeedback('error', 'Please enter your Base Mainnet wallet address (0x...) to receive USDC.');
         return;
+      }
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Accepting Job…';
       }
       try {
         const reg = await apiRequest<{ participant: ParticipantItem }>('POST', '/v1/participants', {
@@ -546,9 +635,13 @@ export async function renderWorkerView(
         await apiRequest('POST', `/v1/tasks/${encodeURIComponent(task.id)}/claim`, {
           body: { participantId: reg.participant.id },
         });
-        showToast(`Job accepted as ${name}!`, 'success');
-        await renderWorkerView(container, workerToken, session, callbacks);
+        showToast(`Job accepted as ${name} — submit your completed work below!`, 'success');
+        await renderWorkerView(container, target, session, callbacks);
       } catch (err) {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = 'Accept Job & Start Working';
+        }
         setFeedback('error', (err as Error).message);
       }
     });
@@ -560,7 +653,7 @@ export async function renderWorkerView(
           body: { participantId: task.activeClaim.participantId },
         });
         showToast('Claim cancelled — job reopened', 'info');
-        await renderWorkerView(container, workerToken, session, callbacks);
+        await renderWorkerView(container, target, session, callbacks);
       } catch (err) {
         setFeedback('error', (err as Error).message);
       }
@@ -601,6 +694,11 @@ export async function renderWorkerView(
     });
 
     const submitPayload = async (malicious: boolean) => {
+      const submitBtn = container.querySelector<HTMLButtonElement>('#btn-submit-proof');
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Submitting Proof…';
+      }
       const participantId = task.activeClaim?.participantId ?? defaultParticipantId;
       try {
         const dynamicPayload = malicious
@@ -650,12 +748,20 @@ export async function renderWorkerView(
             .filter((c) => !c.passed)
             .map((c) => c.reason)
             .join(' • ');
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = 'Submit Proof & Finish';
+          }
           setFeedback('error', `Blocked ($0 paid) — ${failed}`);
         } else {
-          showToast('Submitted cleanly!', 'success');
-          await renderWorkerView(container, workerToken, session, callbacks);
+          showToast('Work submitted! Waiting for owner approval.', 'success');
+          await renderWorkerView(container, target, session, callbacks);
         }
       } catch (err) {
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = 'Submit Proof & Finish';
+        }
         setFeedback('error', (err as Error).message);
       }
     };
@@ -672,9 +778,13 @@ export async function renderWorkerView(
     container.innerHTML = `
       <main class="shell-narrow">
         <div class="alert alert-error">${escapeHtml((err as Error).message)}</div>
-        <button id="btn-worker-back-err" class="btn" type="button">&larr; Back to My Jobs</button>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button id="btn-worker-open-err" class="btn btn-primary" type="button">&larr; Back to Open Jobs</button>
+          <button id="btn-worker-back-err" class="btn" type="button">My Jobs</button>
+        </div>
       </main>
     `;
+    container.querySelector('#btn-worker-open-err')?.addEventListener('click', callbacks.onBackToOpenJobs);
     container.querySelector('#btn-worker-back-err')?.addEventListener('click', callbacks.onBackToPrincipal);
   }
 }

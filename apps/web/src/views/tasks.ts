@@ -79,6 +79,7 @@ export async function renderTasksAndAgentsView(
   container: HTMLElement,
   callbacks: {
     onRefresh: () => Promise<void>;
+    onOpenTask: (taskId: string) => void;
   },
 ) {
   container.innerHTML = `
@@ -221,11 +222,7 @@ export async function renderTasksAndAgentsView(
             <div class="steps-list">
               ${tasks
                 .map((t) => {
-                  const eligible = participants.filter(
-                    (p) =>
-                      p.kind === t.participantKind &&
-                      t.requiredCapabilities.every((cap) => p.capabilities.includes(cap)),
-                  );
+                  const hasScopedInput = Object.keys(t.scopedInput ?? {}).length > 0;
                   return `
                     <article class="job-step-card is-active">
                       <div class="job-step-head">
@@ -247,29 +244,14 @@ export async function renderTasksAndAgentsView(
                       <div style="font-size:13.5px;color:var(--ink-secondary);line-height:1.5;">
                         ${escapeHtml(t.description)}
                       </div>
-                      ${renderKeyValuesHtml(t.scopedInput)}
+                      ${hasScopedInput ? renderKeyValuesHtml(t.scopedInput) : ''}
                       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding-top:4px;">
                         <span style="font-size:12px;color:var(--ink-muted);">
                           Expires in <span class="mono">${escapeHtml(formatTimeRemaining(t.expiresAt))}</span>
                         </span>
-                        ${
-                          eligible.length > 0
-                            ? `
-                          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-                            <select data-claim-select="${escapeHtml(t.id)}" style="width:auto;font-size:12.5px;padding:6px 10px;">
-                              ${eligible
-                                .map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`)
-                                .join('')}
-                            </select>
-                            <button class="btn btn-sm btn-primary" data-claim-task="${escapeHtml(t.id)}" type="button">Claim Job</button>
-                          </div>
-                        `
-                            : `
-                          <button class="btn btn-sm" data-quick-register="true" type="button">
-                            Register Matching ${t.participantKind === 'AI_AGENT' ? 'AI Agent' : 'Worker'}
-                          </button>
-                        `
-                        }
+                        <button class="btn btn-sm btn-primary" data-open-task="${escapeHtml(t.id)}" type="button">
+                          Accept &amp; Complete Job &rarr;
+                        </button>
                       </div>
                     </article>
                   `;
@@ -617,24 +599,10 @@ export async function renderTasksAndAgentsView(
     }
   });
 
-  container.querySelectorAll<HTMLButtonElement>('[data-claim-task]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const taskId = btn.dataset.claimTask!;
-      const select = container.querySelector<HTMLSelectElement>(`[data-claim-select="${taskId}"]`);
-      const participantId = select?.value;
-      if (!participantId) return;
-      btn.disabled = true;
-      try {
-        await apiRequest('POST', `/v1/tasks/${encodeURIComponent(taskId)}/claim`, {
-          body: { participantId },
-        });
-        showToast('Job claimed!', 'success');
-        await callbacks.onRefresh();
-      } catch (err) {
-        btn.disabled = false;
-        const box = container.querySelector('#tasks-feedback');
-        if (box) box.innerHTML = `<div class="alert alert-error">${escapeHtml((err as Error).message)}</div>`;
-      }
+  container.querySelectorAll<HTMLButtonElement>('[data-open-task]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const taskId = btn.dataset.openTask;
+      if (taskId) callbacks.onOpenTask(taskId);
     });
   });
 }

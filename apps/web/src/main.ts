@@ -18,10 +18,15 @@ type ActiveRoute =
   | { kind: 'principal' }
   | { kind: 'create' }
   | { kind: 'tasks' }
+  | { kind: 'task'; taskId: string }
   | { kind: 'worker'; token: string | null };
 
 function parseRoute(): ActiveRoute {
   const hash = window.location.hash;
+  if (hash.startsWith('#task/')) {
+    const taskId = decodeURIComponent(hash.slice('#task/'.length));
+    if (taskId) return { kind: 'task', taskId };
+  }
   if (hash.startsWith('#worker')) {
     const parts = hash.split('/');
     return { kind: 'worker', token: parts[1] ? decodeURIComponent(parts[1]) : null };
@@ -31,6 +36,10 @@ function parseRoute(): ActiveRoute {
   if (hash === '#principal') return { kind: 'principal' };
 
   const path = window.location.pathname;
+  if (path.startsWith('/task/')) {
+    const taskId = decodeURIComponent(path.slice('/task/'.length));
+    if (taskId) return { kind: 'task', taskId };
+  }
   if (path.startsWith('/worker/')) {
     return { kind: 'worker', token: decodeURIComponent(path.slice('/worker/'.length)) };
   }
@@ -144,7 +153,7 @@ async function render(): Promise<void> {
           <button id="tab-create" class="nav-tab ${route.kind === 'create' ? 'active' : ''}" type="button">
             Create Job
           </button>
-          <button id="tab-tasks" class="nav-tab ${route.kind === 'tasks' ? 'active' : ''}" type="button">
+          <button id="tab-tasks" class="nav-tab ${route.kind === 'tasks' || route.kind === 'task' ? 'active' : ''}" type="button">
             Open Jobs &amp; Agents
           </button>
         </nav>
@@ -208,9 +217,16 @@ async function render(): Promise<void> {
 
   const outlet = root.querySelector<HTMLElement>('#view-outlet')!;
 
-  if (route.kind === 'worker') {
-    await renderWorkerView(outlet, route.token ?? session?.plumberWorkerLinkToken ?? null, session, {
+  if (route.kind === 'worker' || route.kind === 'task') {
+    const target =
+      route.kind === 'task'
+        ? { kind: 'taskId' as const, taskId: route.taskId }
+        : (route.token ?? session?.plumberWorkerLinkToken)
+          ? { kind: 'token' as const, token: (route.token ?? session?.plumberWorkerLinkToken)! }
+          : null;
+    await renderWorkerView(outlet, target, session, {
       onBackToPrincipal: () => navigate('#principal'),
+      onBackToOpenJobs: () => navigate('#tasks'),
       onSetWorkerToken: (token) => navigate(`#worker/${encodeURIComponent(token)}`),
       onSeedDemo: seedDemo,
     });
@@ -223,7 +239,10 @@ async function render(): Promise<void> {
       onGoToPrincipal: () => navigate('#principal'),
     });
   } else if (route.kind === 'tasks') {
-    await renderTasksAndAgentsView(outlet, { onRefresh: render });
+    await renderTasksAndAgentsView(outlet, {
+      onRefresh: render,
+      onOpenTask: (taskId) => navigate(`#task/${encodeURIComponent(taskId)}`),
+    });
   } else {
     await renderPrincipalView(outlet, session, {
       onSetSession: setSession,
@@ -247,6 +266,18 @@ onWalletBalanceUpdated(() => {
   const balEl = root.querySelector<HTMLElement>('#account-wallet-balance');
   if (balEl) {
     balEl.textContent = `${w.usdcBalanceFormatted} · ${w.ethBalanceFormatted}`;
+  }
+});
+
+// Auto-recover cleanly if a browser tab tries to load a stale JS chunk right after a deploy
+window.addEventListener('vite:preloadError', () => {
+  try {
+    if (!sessionStorage.getItem('lid_chunk_reloaded')) {
+      sessionStorage.setItem('lid_chunk_reloaded', '1');
+      window.location.reload();
+    }
+  } catch {
+    window.location.reload();
   }
 });
 
