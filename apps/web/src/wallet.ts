@@ -294,11 +294,13 @@ function listExtraDetectedWallets(): DiscoveredWallet[] {
   return extras;
 }
 
-async function requestServerWalletChallenge(walletAddress?: string): Promise<{
+interface WalletAuthChallenge {
   nonce: string;
   message: string;
   issuedAt: string;
-}> {
+}
+
+async function requestServerWalletChallenge(walletAddress?: string): Promise<WalletAuthChallenge> {
   const res = await fetch('/v1/principals/wallet-auth/nonce', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -395,14 +397,46 @@ async function resolveWalletConnectProjectId(): Promise<string | null> {
   return null;
 }
 
+const balanceListeners = new Set<() => void>();
+
+export function onWalletBalanceUpdated(listener: () => void): () => void {
+  balanceListeners.add(listener);
+  return () => balanceListeners.delete(listener);
+}
+
+function hydrateUsdcBalanceInBackground(
+  provider: Eip1193Provider | null,
+  address: string,
+): void {
+  void fetchBaseUsdcBalance(provider, address)
+    .then((formatted) => {
+      if (cachedWallet && cachedWallet.address.toLowerCase() === address.toLowerCase()) {
+        cachedWallet = { ...cachedWallet, usdcBalanceFormatted: formatted };
+        for (const fn of balanceListeners) {
+          try {
+            fn();
+          } catch {
+            // ignore listener errors
+          }
+        }
+      }
+    })
+    .catch(() => {
+      // keep fallback label silently
+    });
+}
+
 async function signAndAuthenticateWallet(
   provider: Eip1193Provider,
   address: string,
   walletName: string,
   onStatus?: (msg: string) => void,
+  prefetchedChallenge?: Promise<WalletAuthChallenge>,
 ): Promise<{ signature: string; issuedAt: string; principalSession: WalletPrincipalSession }> {
-  onStatus?.(`Preparing secure sign-in challenge…`);
-  const challenge = await requestServerWalletChallenge(address);
+  onStatus?.(`Preparing secure sign-in…`);
+  const challenge = prefetchedChallenge
+    ? await prefetchedChallenge
+    : await requestServerWalletChallenge(address);
 
   onStatus?.(`Tap "Sign" in ${walletName} to log in (free, no gas)…`);
   let signature = '';
@@ -425,7 +459,7 @@ async function signAndAuthenticateWallet(
     throw new Error('Wallet did not return a valid ownership signature.');
   }
 
-  onStatus?.('Verifying cryptographic signature & loading your account…');
+  onStatus?.('Verifying signature…');
   const principalSession = await verifyWalletLoginWithServer({
     walletAddress: address,
     nonce: challenge.nonce,
@@ -445,34 +479,31 @@ async function connectViaReownAppKit(
   onStatus?: (msg: string) => void,
 ): Promise<ConnectedWallet | null> {
   onStatus?.('Opening Reown AppKit (400+ Wallets)…');
+  const challengePromise = requestServerWalletChallenge().catch(() => null);
   const connected = await openReownAppKitModal(projectId, view);
   if (!connected) return null;
 
-  await ensureBaseMainnet(connected.provider).catch(() => {});
-
+  const prefetched = await challengePromise;
   const { signature, issuedAt, principalSession } = await signAndAuthenticateWallet(
     connected.provider,
     connected.address,
     connected.walletName,
     onStatus,
+    prefetched ? Promise.resolve(prefetched) : undefined,
   );
-
-  const usdcBalanceFormatted = await fetchBaseUsdcBalance(
-    connected.provider,
-    connected.address,
-  ).catch(() => '— USDC');
 
   activeProvider = connected.provider;
   activeDisconnectFn = connected.disconnect;
   cachedWallet = {
     address: connected.address,
     chainIdHex: BASE_CHAIN_ID_HEX,
-    usdcBalanceFormatted,
+    usdcBalanceFormatted: 'Base',
     walletName: connected.walletName,
     signature,
     signedAt: issuedAt,
     principalSession,
   };
+  hydrateUsdcBalanceInBackground(connected.provider, connected.address);
   return cachedWallet;
 }
 
@@ -524,7 +555,7 @@ async function connectMetaMaskSdk(
     throw new Error('MetaMask connection was cancelled.');
   }
 
-  onStatus('Verifying MetaMask signature & loading your account…');
+  onStatus('Verifying MetaMask signature…');
   const principalSession = await verifyWalletLoginWithServer({
     walletAddress: address,
     nonce: challenge.nonce,
@@ -532,35 +563,42 @@ async function connectMetaMaskSdk(
   });
 
   const provider = client.getProvider() as unknown as Eip1193Provider;
-  const usdcBalanceFormatted = await fetchBaseUsdcBalance(provider, address).catch(() => '— USDC');
   activeProvider = provider;
   activeDisconnectFn = () => client.disconnect();
   cachedWallet = {
     address,
     chainIdHex: BASE_CHAIN_ID_HEX,
-    usdcBalanceFormatted,
+    usdcBalanceFormatted: 'Base',
     walletName: 'MetaMask',
     signature: result.signature,
     signedAt: challenge.issuedAt,
     principalSession,
   };
+  hydrateUsdcBalanceInBackground(provider, address);
   return cachedWallet;
 }
 
 async function basePublicRpc<T>(method: string, params: unknown[]): Promise<T> {
-  const res = await fetch(BASE_PUBLIC_RPC_URL, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
-  });
-  if (!res.ok) {
-    throw new Error(`Base RPC HTTP ${res.status}`);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4500);
+  try {
+    const res = await fetch(BASE_PUBLIC_RPC_URL, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`Base RPC HTTP ${res.status}`);
+    }
+    const json = (await res.json()) as { result?: T; error?: { message?: string } };
+    if (json.error) {
+      throw new Error(json.error.message ?? 'Base RPC error');
+    }
+    return json.result as T;
+  } finally {
+    clearTimeout(timer);
   }
-  const json = (await res.json()) as { result?: T; error?: { message?: string } };
-  if (json.error) {
-    throw new Error(json.error.message ?? 'Base RPC error');
-  }
-  return json.result as T;
 }
 
 export async function ensureBaseMainnet(provider: Eip1193Provider): Promise<void> {
@@ -624,34 +662,36 @@ export async function connectAndSignWithProvider(
   walletName: string,
   onStatus?: (msg: string) => void,
 ): Promise<ConnectedWallet> {
-  onStatus?.(`Step 1/2: Approve connection in ${walletName}…`);
-  const accounts = (await provider.request({ method: 'eth_requestAccounts' })) as string[];
+  onStatus?.(`Approve connection in ${walletName}…`);
+  const [accounts, prefetchedChallenge] = await Promise.all([
+    provider.request({ method: 'eth_requestAccounts' }) as Promise<string[]>,
+    requestServerWalletChallenge().catch(() => null),
+  ]);
   const address = accounts?.[0];
   if (!address) {
     throw new Error('Wallet connection cancelled.');
   }
-
-  await ensureBaseMainnet(provider);
 
   const { signature, issuedAt, principalSession } = await signAndAuthenticateWallet(
     provider,
     address,
     walletName,
     onStatus,
+    prefetchedChallenge ? Promise.resolve(prefetchedChallenge) : undefined,
   );
 
-  const usdcBalanceFormatted = await fetchBaseUsdcBalance(provider, address).catch(() => '— USDC');
   activeProvider = provider;
   activeDisconnectFn = provider.disconnect ? () => provider.disconnect!() : null;
   cachedWallet = {
     address,
     chainIdHex: BASE_CHAIN_ID_HEX,
-    usdcBalanceFormatted,
+    usdcBalanceFormatted: 'Base',
     walletName,
     signature,
     signedAt: issuedAt,
     principalSession,
   };
+  hydrateUsdcBalanceInBackground(provider, address);
   return cachedWallet;
 }
 

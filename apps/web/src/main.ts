@@ -2,7 +2,12 @@ import './polyfills.js';
 import './styles.css';
 import { apiRequest, showToast } from './api.js';
 import { loadSession, saveSession, type PrincipalSession } from './state.js';
-import { getConnectedWallet, openWalletPickerModal, shortAddress } from './wallet.js';
+import {
+  getConnectedWallet,
+  onWalletBalanceUpdated,
+  openWalletPickerModal,
+  shortAddress,
+} from './wallet.js';
 import { renderPrincipalView } from './views/principal.js';
 import { renderCreateOrgView } from './views/create-org.js';
 import { renderTasksAndAgentsView } from './views/tasks.js';
@@ -138,7 +143,7 @@ async function render(): Promise<void> {
             Create Job
           </button>
           <button id="tab-tasks" class="nav-tab ${route.kind === 'tasks' ? 'active' : ''}" type="button">
-            Workers &amp; Agents
+            Open Jobs &amp; Agents
           </button>
         </nav>
 
@@ -146,7 +151,7 @@ async function render(): Promise<void> {
           <button id="btn-connect-wallet" class="btn btn-sm" type="button">
             ${
               wallet
-                ? `Signed &middot; ${shortAddress(wallet.address)} &middot; ${wallet.usdcBalanceFormatted}`
+                ? `${shortAddress(wallet.address)} &middot; ${wallet.usdcBalanceFormatted}`
                 : 'Connect Wallet'
             }
           </button>
@@ -181,8 +186,8 @@ async function render(): Promise<void> {
       }
       showToast(
         after.principalSession?.isNewAccount
-          ? `Account ready for ${shortAddress(after.address)} (${after.usdcBalanceFormatted})`
-          : `Signed in as ${shortAddress(after.address)} (${after.usdcBalanceFormatted})`,
+          ? `Signed in with ${shortAddress(after.address)} — ready to create a job!`
+          : `Welcome back, ${shortAddress(after.address)}`,
         'success',
       );
       await render();
@@ -224,10 +229,19 @@ async function render(): Promise<void> {
       onSeedDemo: seedDemo,
       onOpenWorkerLink: (token) => navigate(`#worker/${encodeURIComponent(token)}`),
       onNavigateCreateOrg: () => navigate('#create'),
+      onBrowseOpenJobs: () => navigate('#tasks'),
       onRefresh: render,
     });
   }
 }
+
+onWalletBalanceUpdated(() => {
+  const w = getConnectedWallet();
+  const btn = root.querySelector<HTMLButtonElement>('#btn-connect-wallet');
+  if (w && btn) {
+    btn.textContent = `${shortAddress(w.address)} · ${w.usdcBalanceFormatted}`;
+  }
+});
 
 window.addEventListener('hashchange', () => {
   void render();

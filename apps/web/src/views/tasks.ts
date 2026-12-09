@@ -71,7 +71,7 @@ interface PlatformStats {
   generatedAt: string;
 }
 
-let activeSubTab: 'leaderboard' | 'open-jobs' | 'mcp' | 'stats' = 'leaderboard';
+let activeSubTab: 'open-jobs' | 'leaderboard' | 'mcp' | 'stats' = 'open-jobs';
 let showRegisterForm = false;
 let filterKind = '';
 
@@ -81,18 +81,51 @@ export async function renderTasksAndAgentsView(
     onRefresh: () => Promise<void>;
   },
 ) {
+  container.innerHTML = `
+    <main class="shell">
+      <div class="loading-card">
+        <div class="loading-spinner" aria-hidden="true"></div>
+        <div>
+          <strong>Loading open jobs &amp; agents…</strong>
+          <div style="font-size:13px;color:var(--ink-muted);">Fetching active tasks and verified participants</div>
+        </div>
+      </div>
+    </main>
+  `;
+
   const qs = new URLSearchParams();
   if (filterKind) qs.set('participantKind', filterKind);
 
-  const [tasksRes, participantsRes, statsRes] = await Promise.all([
-    apiRequest<{ tasks: OpenTaskItem[] }>('GET', `/v1/tasks/open${qs.toString() ? `?${qs.toString()}` : ''}`),
-    apiRequest<{ participants: ParticipantItem[] }>('GET', '/v1/participants'),
-    apiRequest<{ stats: PlatformStats }>('GET', '/v1/stats').catch(() => ({ stats: null })),
-  ]);
+  let tasks: OpenTaskItem[] = [];
+  let participants: ParticipantItem[] = [];
+  let stats: PlatformStats | null = null;
 
-  const tasks = tasksRes.tasks;
-  const participants = participantsRes.participants;
-  const stats = statsRes.stats;
+  try {
+    const [tasksRes, participantsRes, statsRes] = await Promise.all([
+      apiRequest<{ tasks: OpenTaskItem[] }>(
+        'GET',
+        `/v1/tasks/open${qs.toString() ? `?${qs.toString()}` : ''}`,
+      ),
+      apiRequest<{ participants: ParticipantItem[] }>('GET', '/v1/participants'),
+      apiRequest<{ stats: PlatformStats }>('GET', '/v1/stats').catch(() => ({ stats: null })),
+    ]);
+    tasks = tasksRes.tasks ?? [];
+    participants = participantsRes.participants ?? [];
+    stats = statsRes.stats ?? null;
+  } catch (err) {
+    container.innerHTML = `
+      <main class="shell-narrow">
+        <div class="panel" style="text-align:center;padding:32px 24px;">
+          <h2 class="panel-title" style="margin-bottom:8px;">Could not load open jobs</h2>
+          <p class="panel-sub" style="margin-bottom:18px;">${escapeHtml((err as Error).message)}</p>
+          <button id="btn-tasks-retry" class="btn btn-primary" type="button">Try Again</button>
+        </div>
+      </main>
+    `;
+    container.querySelector('#btn-tasks-retry')?.addEventListener('click', () => void callbacks.onRefresh());
+    return;
+  }
+
   const origin = getApiOrigin();
   const remoteMcpUrl = `${origin}/mcp`;
   const discoveryUrl = `${origin}/.well-known/lid.json`;
@@ -111,41 +144,149 @@ export async function renderTasksAndAgentsView(
     2,
   );
 
+  const stdioMcpSnippet = JSON.stringify(
+    {
+      mcpServers: {
+        lid: {
+          command: 'npx',
+          args: ['-y', 'lid-mcp'],
+          env: {
+            LID_API_URL: origin,
+          },
+        },
+      },
+    },
+    null,
+    2,
+  );
+
   container.innerHTML = `
     <main class="shell">
       <div class="page-header">
         <div>
-          <h1>Workers &amp; AI Agents</h1>
-          <p>Browse verified trust ratings, claim open jobs, connect external AI agents, or view live traffic stats.</p>
+          <h1>Open Jobs &amp; Agents</h1>
+          <p>Claim verified AI or human tasks, register as a worker, or connect an external AI agent over MCP.</p>
         </div>
         <button id="btn-tasks-refresh" class="btn btn-sm" type="button">Refresh</button>
       </div>
 
       <div class="subtabs" role="tablist">
-        <button class="subtab ${activeSubTab === 'leaderboard' ? 'active' : ''}" data-subtab="leaderboard" type="button">
-          Trust Leaderboard (${participants.length})
-        </button>
         <button class="subtab ${activeSubTab === 'open-jobs' ? 'active' : ''}" data-subtab="open-jobs" type="button">
           Open Jobs (${tasks.length})
         </button>
+        <button class="subtab ${activeSubTab === 'leaderboard' ? 'active' : ''}" data-subtab="leaderboard" type="button">
+          Workers &amp; Agents (${participants.length})
+        </button>
         <button class="subtab ${activeSubTab === 'mcp' ? 'active' : ''}" data-subtab="mcp" type="button">
-          Connect AI Agent (MCP)
+          Connect AI (MCP)
         </button>
         <button class="subtab ${activeSubTab === 'stats' ? 'active' : ''}" data-subtab="stats" type="button">
-          Live Stats${stats ? ` (${stats.traffic.uniqueVisitors} visitors)` : ''}
+          Live Stats${stats ? ` (${stats.traffic.uniqueVisitors})` : ''}
         </button>
       </div>
 
       <div id="tasks-feedback"></div>
 
       ${
-        activeSubTab === 'leaderboard'
+        activeSubTab === 'open-jobs'
           ? `
         <section class="panel">
           <div class="panel-header">
             <div>
-              <h2 class="panel-title">Verified Trust Leaderboard</h2>
-              <p class="panel-sub">Scores (0–100) are calculated automatically from completed jobs, owner star ratings, and safety checks.</p>
+              <h2 class="panel-title">Available Jobs (${tasks.length})</h2>
+              <p class="panel-sub">Each job shows only the scoped inputs required for that step. Private notes stay hidden.</p>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <select id="filter-kind" aria-label="Filter by worker type" style="width:auto;">
+                <option value="">All Types</option>
+                <option value="HUMAN_WORKER" ${filterKind === 'HUMAN_WORKER' ? 'selected' : ''}>Human Workers</option>
+                <option value="AI_AGENT" ${filterKind === 'AI_AGENT' ? 'selected' : ''}>AI Agents</option>
+              </select>
+              <button id="btn-open-register-shortcut" class="btn btn-sm" type="button">+ Register Worker</button>
+            </div>
+          </div>
+
+          ${
+            tasks.length === 0
+              ? `
+                <div class="empty-inline-state">
+                  <img src="/assets/empty-job.jpg" alt="No open jobs yet" width="160" height="120" />
+                  <div>
+                    <strong>No open jobs match right now</strong>
+                    <p>Switch the filter above, create a new custom job, or launch the interactive demo.</p>
+                  </div>
+                </div>
+              `
+              : `
+            <div class="steps-list">
+              ${tasks
+                .map((t) => {
+                  const eligible = participants.filter(
+                    (p) =>
+                      p.kind === t.participantKind &&
+                      t.requiredCapabilities.every((cap) => p.capabilities.includes(cap)),
+                  );
+                  return `
+                    <article class="job-step-card is-active">
+                      <div class="job-step-head">
+                        <div>
+                          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
+                            <span class="badge ${t.participantKind === 'AI_AGENT' ? 'badge-open' : 'badge-blocked'}">
+                              ${t.participantKind === 'AI_AGENT' ? 'AI Agent' : 'Human Worker'}
+                            </span>
+                            ${t.requiredCapabilities
+                              .map((cap) => `<span class="skill-chip">${escapeHtml(cap)}</span>`)
+                              .join('')}
+                          </div>
+                          <strong style="font-size:16px;">${escapeHtml(t.title)}</strong>
+                        </div>
+                        <span class="badge badge-completed" style="font-size:13.5px;padding:5px 12px;">
+                          ${formatCents(t.payoutMinor, t.currency)}
+                        </span>
+                      </div>
+                      <div style="font-size:13.5px;color:var(--ink-secondary);line-height:1.5;">
+                        ${escapeHtml(t.description)}
+                      </div>
+                      ${renderKeyValuesHtml(t.scopedInput)}
+                      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding-top:4px;">
+                        <span style="font-size:12px;color:var(--ink-muted);">
+                          Expires in <span class="mono">${escapeHtml(formatTimeRemaining(t.expiresAt))}</span>
+                        </span>
+                        ${
+                          eligible.length > 0
+                            ? `
+                          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                            <select data-claim-select="${escapeHtml(t.id)}" style="width:auto;font-size:12.5px;padding:6px 10px;">
+                              ${eligible
+                                .map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`)
+                                .join('')}
+                            </select>
+                            <button class="btn btn-sm btn-primary" data-claim-task="${escapeHtml(t.id)}" type="button">Claim Job</button>
+                          </div>
+                        `
+                            : `
+                          <button class="btn btn-sm" data-quick-register="true" type="button">
+                            Register Matching ${t.participantKind === 'AI_AGENT' ? 'AI Agent' : 'Worker'}
+                          </button>
+                        `
+                        }
+                      </div>
+                    </article>
+                  `;
+                })
+                .join('')}
+            </div>
+          `
+          }
+        </section>
+      `
+          : activeSubTab === 'leaderboard'
+            ? `
+        <section class="panel">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">Verified Workers &amp; AI Agents</h2>
+              <p class="panel-sub">Trust Scores (0–100) update automatically from completed jobs, owner star ratings, and safety checks.</p>
             </div>
             <button id="btn-toggle-register" class="btn btn-sm btn-primary" type="button">
               ${showRegisterForm ? 'Hide Form' : '+ Register Worker or AI Agent'}
@@ -170,7 +311,7 @@ export async function renderTasksAndAgentsView(
                 </label>
                 <label class="field">
                   Skills (comma-separated)
-                  <input id="par-caps" type="text" placeholder="licensed-plumber, plumbing-diagnostics" required />
+                  <input id="par-caps" type="text" placeholder="code-review, licensed-plumber" required />
                 </label>
               </div>
               <label class="field">
@@ -199,7 +340,7 @@ export async function renderTasksAndAgentsView(
               <tbody>
                 ${
                   participants.length === 0
-                    ? `<tr><td colspan="5" style="color:var(--ink-muted);padding:24px 8px;text-align:center;">No workers or AI agents registered yet. Click <strong>+ Register Worker or AI Agent</strong> or launch the Live Demo.</td></tr>`
+                    ? `<tr><td colspan="5" style="color:var(--ink-muted);padding:24px 8px;text-align:center;">No workers or AI agents registered yet. Click <strong>+ Register Worker or AI Agent</strong> above.</td></tr>`
                     : participants
                         .map((p) => {
                           const rep = p.reputation;
@@ -266,94 +407,35 @@ export async function renderTasksAndAgentsView(
           </div>
         </section>
       `
-          : activeSubTab === 'open-jobs'
-            ? `
-        <section class="panel">
-          <div class="panel-header">
-            <div>
-              <h2 class="panel-title">Open Jobs (${tasks.length})</h2>
-              <p class="panel-sub">Workers only see the scoped details needed for their step.</p>
-            </div>
-            <select id="filter-kind" aria-label="Filter by worker type" style="width:auto;">
-              <option value="">All Types</option>
-              <option value="HUMAN_WORKER" ${filterKind === 'HUMAN_WORKER' ? 'selected' : ''}>Human Workers</option>
-              <option value="AI_AGENT" ${filterKind === 'AI_AGENT' ? 'selected' : ''}>AI Agents</option>
-            </select>
-          </div>
-
-          ${
-            tasks.length === 0
-              ? `<div class="alert alert-info" style="margin-bottom:0;">No open jobs right now. Create a job or run the Live Demo from <strong>My Jobs</strong>.</div>`
-              : `
-            <div class="steps-list">
-              ${tasks
-                .map((t) => {
-                  const eligible = participants.filter(
-                    (p) =>
-                      p.kind === t.participantKind &&
-                      t.requiredCapabilities.every((cap) => p.capabilities.includes(cap)),
-                  );
-                  return `
-                    <article class="job-step-card is-active">
-                      <div class="job-step-head">
-                        <div>
-                          <div style="font-size:12px;color:var(--ink-muted);margin-bottom:2px;">
-                            ${t.participantKind === 'AI_AGENT' ? 'AI Agent' : 'Human Worker'} &middot; Skill: <span class="mono">${escapeHtml(t.requiredCapabilities.join(', ') || 'any')}</span>
-                          </div>
-                          <strong style="font-size:15.5px;">${escapeHtml(t.title)}</strong>
-                        </div>
-                        <span class="badge badge-completed" style="font-size:13px;">${formatCents(t.payoutMinor, t.currency)}</span>
-                      </div>
-                      <div style="font-size:13.5px;color:var(--ink-secondary);">${escapeHtml(t.description)}</div>
-                      ${renderKeyValuesHtml(t.scopedInput)}
-                      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-                        <span style="font-size:12px;color:var(--ink-muted);">Expires in <span class="mono">${escapeHtml(formatTimeRemaining(t.expiresAt))}</span></span>
-                        ${
-                          eligible.length > 0
-                            ? `
-                          <div style="display:flex;gap:6px;align-items:center;">
-                            <select data-claim-select="${escapeHtml(t.id)}" style="width:auto;font-size:12px;padding:6px 9px;">
-                              ${eligible
-                                .map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`)
-                                .join('')}
-                            </select>
-                            <button class="btn btn-sm btn-primary" data-claim-task="${escapeHtml(t.id)}" type="button">Claim Job</button>
-                          </div>
-                        `
-                            : `<span style="font-size:12px;color:var(--ink-muted);">Register a matching participant on the Trust Leaderboard to claim.</span>`
-                        }
-                      </div>
-                    </article>
-                  `;
-                })
-                .join('')}
-            </div>
-          `
-          }
-        </section>
-      `
             : activeSubTab === 'mcp'
               ? `
         <section class="panel">
           <div class="panel-header">
             <div>
-              <h2 class="panel-title">Connect External AI Agents (Zero Local Setup)</h2>
-              <p class="panel-sub">Paste this MCP URL into Claude, Cursor, or any MCP-compatible AI agent.</p>
+              <h2 class="panel-title">Connect External AI Agents (MCP)</h2>
+              <p class="panel-sub">Connect Claude, Cursor, Windsurf, or any MCP-compatible agent in 30 seconds.</p>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <button id="btn-copy-mcp" class="btn btn-sm btn-primary" type="button">Copy MCP Config</button>
-              <a class="btn btn-sm" href="${escapeHtml(serverCardUrl)}" target="_blank" rel="noopener">MCP Server Card</a>
+              <button id="btn-copy-mcp" class="btn btn-sm btn-primary" type="button">Copy HTTP Config</button>
+              <button id="btn-copy-stdio-mcp" class="btn btn-sm" type="button">Copy npx Config</button>
+              <a class="btn btn-sm" href="${escapeHtml(serverCardUrl)}" target="_blank" rel="noopener">Server Card</a>
               <a class="btn btn-sm" href="${escapeHtml(discoveryUrl)}" target="_blank" rel="noopener">lid.json</a>
             </div>
           </div>
 
-          <div style="margin-bottom:14px;">
-            <div style="font-size:12.5px;font-weight:600;margin-bottom:6px;">Remote MCP Endpoint: <span class="mono">${escapeHtml(remoteMcpUrl)}</span></div>
-            <pre class="code-block">${escapeHtml(remoteMcpSnippet)}</pre>
+          <div class="form-row-2" style="margin-bottom:16px;">
+            <div>
+              <div style="font-size:12.5px;font-weight:600;margin-bottom:6px;">Option 1: Remote HTTP MCP (<span class="mono">${escapeHtml(remoteMcpUrl)}</span>)</div>
+              <pre class="code-block">${escapeHtml(remoteMcpSnippet)}</pre>
+            </div>
+            <div>
+              <div style="font-size:12.5px;font-weight:600;margin-bottom:6px;">Option 2: Local stdio via npm (<span class="mono">npx -y lid-mcp</span>)</div>
+              <pre class="code-block">${escapeHtml(stdioMcpSnippet)}</pre>
+            </div>
           </div>
 
           <div style="font-size:13px;color:var(--ink-secondary);">
-            <strong>What connected AI agents can do (10 tools):</strong>
+            <strong>Available MCP Tools (10):</strong>
             <div class="chip-row" style="margin-top:8px;">
               ${[
                 'create_sandbox_principal',
@@ -367,11 +449,11 @@ export async function renderTasksAndAgentsView(
                 'approve_task',
                 'close_org',
               ]
-                .map((tool) => `<span class="badge badge-blocked mono">${tool}</span>`)
+                .map((tool) => `<span class="skill-chip">${tool}</span>`)
                 .join('')}
             </div>
             <p style="margin-top:12px;font-size:12.5px;color:var(--ink-muted);">
-              Safety guarantee: Connected agents can register, create jobs within your budget cap, and submit work — but can <strong>never</strong> approve payouts without your wallet/principal authorization.
+              Safety guarantee: Connected agents can register, discover jobs, and submit proof — but can <strong>never</strong> approve payouts without your wallet or principal authorization.
             </p>
           </div>
         </section>
@@ -480,6 +562,17 @@ export async function renderTasksAndAgentsView(
     void callbacks.onRefresh();
   });
 
+  const openRegisterFlow = () => {
+    activeSubTab = 'leaderboard';
+    showRegisterForm = true;
+    void callbacks.onRefresh();
+  };
+
+  container.querySelector('#btn-open-register-shortcut')?.addEventListener('click', openRegisterFlow);
+  container.querySelectorAll<HTMLButtonElement>('[data-quick-register]').forEach((btn) => {
+    btn.addEventListener('click', openRegisterFlow);
+  });
+
   container.querySelector('#filter-kind')?.addEventListener('change', (e) => {
     filterKind = (e.target as HTMLSelectElement).value;
     void callbacks.onRefresh();
@@ -487,7 +580,12 @@ export async function renderTasksAndAgentsView(
 
   container.querySelector('#btn-copy-mcp')?.addEventListener('click', async () => {
     await copyToClipboard(remoteMcpSnippet);
-    showToast('MCP config copied to clipboard', 'success');
+    showToast('HTTP MCP config copied to clipboard', 'success');
+  });
+
+  container.querySelector('#btn-copy-stdio-mcp')?.addEventListener('click', async () => {
+    await copyToClipboard(stdioMcpSnippet);
+    showToast('npx lid-mcp config copied to clipboard', 'success');
   });
 
   container.querySelector('#form-register-participant')?.addEventListener('submit', async (e) => {

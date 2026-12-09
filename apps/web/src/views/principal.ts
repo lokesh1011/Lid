@@ -168,6 +168,7 @@ export async function renderPrincipalView(
     onSeedDemo: () => Promise<void>;
     onOpenWorkerLink: (token: string) => void;
     onNavigateCreateOrg: () => void;
+    onBrowseOpenJobs: () => void;
     onRefresh: () => Promise<void>;
   },
 ) {
@@ -176,13 +177,38 @@ export async function renderPrincipalView(
     return;
   }
 
+  container.innerHTML = `
+    <main class="shell">
+      <div class="loading-card">
+        <div class="loading-spinner" aria-hidden="true"></div>
+        <div>
+          <strong>Loading your jobs…</strong>
+          <div style="font-size:13px;color:var(--ink-muted);">Syncing account balance and active steps</div>
+        </div>
+      </div>
+    </main>
+  `;
+
   try {
-    const principalRes = await apiRequest<PrincipalDetailResponse>(
-      'GET',
-      `/v1/principals/${encodeURIComponent(session.principalId)}`,
-    );
+    const [principalRes, openTasksRes] = await Promise.all([
+      apiRequest<PrincipalDetailResponse>(
+        'GET',
+        `/v1/principals/${encodeURIComponent(session.principalId)}`,
+      ),
+      apiRequest<{
+        tasks: Array<{
+          id: string;
+          title: string;
+          participantKind: 'AI_AGENT' | 'HUMAN_WORKER';
+          payoutMinor: number;
+          currency: string;
+          requiredCapabilities: string[];
+        }>;
+      }>('GET', '/v1/tasks/open').catch(() => ({ tasks: [] })),
+    ]);
 
     const { principal, budgetSummary, organizations } = principalRes;
+    const networkOpenTasks = openTasksRes.tasks ?? [];
     const isWalletAccount = Boolean(
       session.walletAddress || session.principalId.startsWith('pri_w_'),
     );
@@ -229,19 +255,19 @@ export async function renderPrincipalView(
             <strong>${escapeHtml(principal.name)}</strong>
             ${
               isWalletAccount
-                ? `<span class="badge badge-open">Wallet Account &middot; Base Mainnet</span>`
+                ? `<span class="badge badge-open">Wallet &middot; Base Mainnet</span>`
                 : ''
             }
-            <span class="badge badge-completed">Budget Limit: ${formatCents(budgetSummary.budgetCapMinor, principal.currency)}</span>
+            <span class="badge badge-completed">Spending Cap: ${formatCents(budgetSummary.budgetCapMinor, principal.currency)}</span>
             <span style="color:var(--ink-secondary);font-size:12.5px;">
               Available: <strong class="mono">${formatCents(budgetSummary.remainingCapMinor, principal.currency)}</strong>
             </span>
           </div>
           <div class="account-controls">
-            <button id="btn-edit-cap" class="btn btn-sm" type="button">Edit Budget</button>
+            <button id="btn-edit-cap" class="btn btn-sm" type="button">Edit Cap</button>
             ${
               !isWalletAccount
-                ? `<button id="btn-copy-creds" class="btn btn-sm" type="button">Copy Secret Key</button>`
+                ? `<button id="btn-copy-creds" class="btn btn-sm" type="button">Copy Key</button>`
                 : ''
             }
             <button id="btn-new-org" class="btn btn-sm btn-primary" type="button">+ New Job</button>
@@ -282,14 +308,63 @@ export async function renderPrincipalView(
         ${
           organizations.length === 0
             ? `
-          <section class="hero-card">
-            <h1 style="font-size:24px;">Create Your First Job</h1>
-            <p>Pick a ready-made template (like a Burst Pipe Repair or Electrical Fix), lock a max budget, and pay only when work is verified.</p>
-            <div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap;">
-              <button id="btn-first-org" class="btn btn-lg btn-primary" type="button">+ Create a Job</button>
-              <button id="btn-seed-empty-acct" class="btn btn-lg" type="button">Try Live Demo (\$650)</button>
+          <section class="empty-hero-card">
+            <img class="empty-hero-art" src="/assets/empty-job.jpg" alt="Task sheet with verified seal and escrow lock" width="240" height="180" />
+            <div class="empty-hero-copy">
+              <h1>You're signed in. Start your first job.</h1>
+              <p>
+                Post any custom AI or human task starting from <strong>$0.01</strong>, set a strict spending cap,
+                and pay only after automatic checks or your 1-tap approval.
+              </p>
+              <div class="action-row">
+                <button id="btn-first-org" class="btn btn-lg btn-primary" type="button">+ Create Custom Job</button>
+                <button id="btn-seed-empty-acct" class="btn btn-lg btn-approve" type="button">Try $650 Interactive Demo</button>
+                <button id="btn-browse-open-empty" class="btn btn-lg" type="button">Browse Open Jobs (${networkOpenTasks.length})</button>
+              </div>
             </div>
           </section>
+
+          ${
+            networkOpenTasks.length > 0
+              ? `
+            <section class="panel" style="margin-top:20px;">
+              <div class="panel-header">
+                <div>
+                  <h2 class="panel-title">Live Open Jobs on LID (${networkOpenTasks.length})</h2>
+                  <p class="panel-sub">Real active jobs waiting for AI agents or human workers right now.</p>
+                </div>
+                <button id="btn-see-all-open" class="btn btn-sm" type="button">View All &rarr;</button>
+              </div>
+              <div class="open-preview-grid">
+                ${networkOpenTasks
+                  .slice(0, 4)
+                  .map(
+                    (t) => `
+                  <div class="open-preview-card">
+                    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+                      <span class="badge ${t.participantKind === 'AI_AGENT' ? 'badge-open' : 'badge-blocked'}">
+                        ${t.participantKind === 'AI_AGENT' ? 'AI Agent' : 'Human'}
+                      </span>
+                      <strong class="mono" style="color:var(--accent-emerald);font-size:15px;">
+                        ${formatCents(t.payoutMinor, t.currency)}
+                      </strong>
+                    </div>
+                    <strong style="font-size:14.5px;margin-top:6px;display:block;">${escapeHtml(t.title)}</strong>
+                    <div class="chip-row" style="margin-top:8px;">
+                      ${t.requiredCapabilities
+                        .slice(0, 2)
+                        .map((c) => `<span class="skill-chip">${escapeHtml(c)}</span>`)
+                        .join('')}
+                    </div>
+                  </div>
+                `,
+                  )
+                  .join('')}
+              </div>
+            </section>
+          `
+              : ''
+          }
         `
             : org
               ? `
@@ -725,6 +800,11 @@ export async function renderPrincipalView(
     container.querySelector('#btn-new-org')?.addEventListener('click', callbacks.onNavigateCreateOrg);
     container.querySelector('#btn-first-org')?.addEventListener('click', callbacks.onNavigateCreateOrg);
     container.querySelector('#btn-seed-empty-acct')?.addEventListener('click', () => void callbacks.onSeedDemo());
+    container.querySelector('#btn-browse-open-empty')?.addEventListener('click', callbacks.onBrowseOpenJobs);
+    container.querySelector('#btn-see-all-open')?.addEventListener('click', callbacks.onBrowseOpenJobs);
+    container.querySelectorAll('.open-preview-card').forEach((card) => {
+      card.addEventListener('click', callbacks.onBrowseOpenJobs);
+    });
 
     container.querySelector('#btn-sign-out')?.addEventListener('click', () => {
       if (isWalletAccount) {
@@ -957,7 +1037,7 @@ export async function renderPrincipalView(
         </div>
         <div style="display:flex;gap:10px;flex-wrap:wrap;">
           <button id="btn-clear-stale" class="btn btn-primary" type="button">Back to Start</button>
-          <button id="btn-retry-seed" class="btn" type="button">Try Live Demo (\$650)</button>
+          <button id="btn-retry-seed" class="btn" type="button">Try Live Demo ($650)</button>
         </div>
       </main>
     `;
@@ -975,55 +1055,73 @@ function renderSimpleStartScreen(
     onSetSession: (session: PrincipalSession | null) => void;
     onConnectWallet: () => Promise<void>;
     onSeedDemo: () => Promise<void>;
+    onBrowseOpenJobs: () => void;
     onRefresh: () => Promise<void>;
   },
 ) {
   const draw = () => {
     container.innerHTML = `
-      <main class="shell-narrow">
-        <section class="hero-card">
-          <h1>Safe AI + Human Jobs, Paid Only on Proof.</h1>
-          <p>
-            Connect your wallet to sign in — no passwords or separate accounts needed.
-            Lock a hard spending cap, let AI agents and verified humans complete each step,
-            and release Base Mainnet USDC only after automatic checks or your 1-tap approval.
-          </p>
-          <div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap;">
-            <button id="btn-hero-wallet" class="btn btn-lg btn-primary" type="button">
-              Connect Wallet to Sign In
-            </button>
-            <button id="btn-hero-demo" class="btn btn-lg btn-approve" type="button">
-              Try Live Demo ($650 Sandbox)
-            </button>
+      <main class="shell">
+        <section class="editorial-hero">
+          <div class="editorial-hero-copy">
+            <h1>Pay AI agents &amp; humans only when work is verified.</h1>
+            <p class="hero-lead">
+              Set a hard spending cap, let AI agents and humans complete each step, and release payment
+              only after automatic proof checks or your 1-tap approval.
+            </p>
+            <div class="action-row">
+              <button id="btn-hero-wallet" class="btn btn-lg btn-primary" type="button">
+                Connect Wallet
+              </button>
+              <button id="btn-hero-demo" class="btn btn-lg btn-approve" type="button">
+                Try Interactive Demo
+              </button>
+            </div>
+            <div class="hero-footnote">
+              <span>Gasless wallet sign-in &middot; Base USDC or Sandbox USD</span>
+              <button id="btn-hero-browse" class="link-btn" type="button">Browse Open Jobs &rarr;</button>
+            </div>
           </div>
-          <p style="margin-top:12px;margin-bottom:0;font-size:12.5px;color:var(--ink-muted);">
-            Your wallet signature IS your account &middot; Free gasless sign-in &middot; Base Mainnet USDC
-          </p>
+          <div class="editorial-hero-media">
+            <img
+              src="/assets/hero-escrow.jpg"
+              alt="AI agent and human verification bridged by an escrow shield"
+              width="640"
+              height="360"
+            />
+          </div>
+        </section>
 
-          <div class="steps-strip">
-            <div class="step-tile">
-              <div class="step-num">1</div>
-              <strong>Sign In With Wallet</strong>
-              <span>Tap Connect &amp; Sign once. No passwords or secret keys to manage.</span>
+        <section class="how-strip" aria-label="How LID works">
+          <div class="how-item">
+            <span class="how-num">01</span>
+            <div>
+              <strong>Lock a strict budget</strong>
+              <p>Post any custom job from $0.01 with a hard spending cap and auto-refund timer.</p>
             </div>
-            <div class="step-tile">
-              <div class="step-num">2</div>
-              <strong>Verify Every Step</strong>
-              <span>Work is checked via GPS, photo proof, secret on-site codes, and Trust Scores.</span>
+          </div>
+          <div class="how-item">
+            <span class="how-num">02</span>
+            <div>
+              <strong>Verify every step</strong>
+              <p>Checks run automatically via JSON schemas, GPS, photo hashes, and on-site codes.</p>
             </div>
-            <div class="step-tile">
-              <div class="step-num">3</div>
-              <strong>1-Tap Pay &amp; Refund</strong>
-              <span>Approve payouts in real Base USDC, rate 1–5★, and auto-refund unused budget.</span>
+          </div>
+          <div class="how-item">
+            <span class="how-num">03</span>
+            <div>
+              <strong>Approve in 1 tap</strong>
+              <p>Agents never move money on their own. You approve payouts and keep unused funds.</p>
             </div>
           </div>
         </section>
 
-        <details class="panel" style="margin-top:16px;">
-          <summary style="cursor:pointer;font-weight:600;font-size:14px;color:var(--ink-secondary);">
-            Sandbox USD Mode (Use Without a Crypto Wallet)
+        <details class="drawer" style="margin-top:20px;">
+          <summary>
+            <span>No crypto wallet? Use Sandbox USD Mode</span>
+            <span style="font-size:12px;color:var(--ink-muted);font-weight:500;">Instant test balance</span>
           </summary>
-          <div style="margin-top:14px;">
+          <div style="margin-top:16px;">
             <div class="subtabs">
               <button id="auth-tab-create" class="subtab ${authTab === 'create' ? 'active' : ''}" type="button">
                 Create Sandbox Account
@@ -1082,6 +1180,7 @@ function renderSimpleStartScreen(
       void callbacks.onConnectWallet();
     });
     container.querySelector('#btn-hero-demo')?.addEventListener('click', () => void callbacks.onSeedDemo());
+    container.querySelector('#btn-hero-browse')?.addEventListener('click', callbacks.onBrowseOpenJobs);
     container.querySelector('#auth-tab-create')?.addEventListener('click', () => {
       authTab = 'create';
       draw();
