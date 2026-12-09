@@ -9,6 +9,7 @@ export const BASE_USDC_ADDRESS = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
 export const BASE_EXPLORER_URL = 'https://basescan.org';
 export const BASE_PUBLIC_RPC_URL = 'https://mainnet.base.org';
 const WC_PROJECT_ID_STORAGE_KEY = 'lid_wc_project_id';
+const WALLET_STORAGE_KEY = 'lid_v01_connected_wallet';
 
 export interface Eip1193Provider {
   request(args: { method: string; params?: unknown[] }): Promise<unknown>;
@@ -74,6 +75,7 @@ export interface ConnectedWallet {
   address: string;
   chainIdHex: string;
   usdcBalanceFormatted: string;
+  ethBalanceFormatted: string;
   walletName: string;
   signature: string;
   signedAt: string;
@@ -98,6 +100,35 @@ let coinbaseProviderInstance: Eip1193Provider | null = null;
 let cachedServerWcProjectId: string | null | undefined = undefined;
 const eip6963Wallets = new Map<string, DiscoveredWallet>();
 
+function persistWalletState(wallet: ConnectedWallet | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!wallet) {
+      localStorage.removeItem(WALLET_STORAGE_KEY);
+      return;
+    }
+    localStorage.setItem(
+      WALLET_STORAGE_KEY,
+      JSON.stringify({
+        address: wallet.address,
+        chainIdHex: wallet.chainIdHex,
+        usdcBalanceFormatted: wallet.usdcBalanceFormatted,
+        ethBalanceFormatted: wallet.ethBalanceFormatted,
+        walletName: wallet.walletName,
+        signature: wallet.signature,
+        signedAt: wallet.signedAt,
+      }),
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function setCachedWallet(wallet: ConnectedWallet | null): void {
+  cachedWallet = wallet;
+  persistWalletState(wallet);
+}
+
 if (typeof window !== 'undefined') {
   window.addEventListener('eip6963:announceProvider', (event: Event) => {
     const detail = (event as Eip6963AnnounceEvent).detail;
@@ -121,7 +152,7 @@ export function getConnectedWallet(): ConnectedWallet | null {
 export function disconnectBaseWallet(): void {
   const provider = activeProvider;
   const disconnectFn = activeDisconnectFn;
-  cachedWallet = null;
+  setCachedWallet(null);
   activeProvider = null;
   activeDisconnectFn = null;
   if (disconnectFn) {
@@ -404,26 +435,125 @@ export function onWalletBalanceUpdated(listener: () => void): () => void {
   return () => balanceListeners.delete(listener);
 }
 
-function hydrateUsdcBalanceInBackground(
-  provider: Eip1193Provider | null,
-  address: string,
+function notifyBalanceListeners(): void {
+  for (const fn of balanceListeners) {
+    try {
+      fn();
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+export async function refreshWalletBalances(): Promise<ConnectedWallet | null> {
+  const current = cachedWallet;
+  if (!current) return null;
+  const [usdcResult, ethResult] = await Promise.allSettled([
+    fetchBaseUsdcBalance(activeProvider, current.address),
+    fetchBaseEthBalance(activeProvider, current.address),
+  ]);
+  if (!cachedWallet || cachedWallet.address.toLowerCase() !== current.address.toLowerCase()) {
+    return cachedWallet;
+  }
+  const next: ConnectedWallet = {
+    ...cachedWallet,
+    usdcBalanceFormatted:
+      usdcResult.status === 'fulfilled' ? usdcResult.value : cachedWallet.usdcBalanceFormatted,
+    ethBalanceFormatted:
+      ethResult.status === 'fulfilled' ? ethResult.value : cachedWallet.ethBalanceFormatted,
+  };
+  setCachedWallet(next);
+  notifyBalanceListeners();
+  return next;
+}
+
+function hydrateWalletBalancesInBackground(
+  _provider: Eip1193Provider | null,
+  _address: string,
 ): void {
-  void fetchBaseUsdcBalance(provider, address)
-    .then((formatted) => {
-      if (cachedWallet && cachedWallet.address.toLowerCase() === address.toLowerCase()) {
-        cachedWallet = { ...cachedWallet, usdcBalanceFormatted: formatted };
-        for (const fn of balanceListeners) {
-          try {
-            fn();
-          } catch {
-            // ignore listener errors
-          }
-        }
+  void refreshWalletBalances().catch(() => {
+    // keep fallback label silently
+  });
+}
+
+async function silentlyReattachProvider(expectedAddress: string): Promise<void> {
+  if (typeof window === 'undefined' || activeProvider) return;
+  const target = expectedAddress.toLowerCase();
+  const candidates: Eip1193Provider[] = [
+    ...Array.from(eip6963Wallets.values()).map((w) => w.provider),
+    ...getInjectedProviders(),
+  ];
+  const seen = new Set<Eip1193Provider>();
+  for (const provider of candidates) {
+    if (!provider || seen.has(provider)) continue;
+    seen.add(provider);
+    try {
+      const accounts = (await provider.request({ method: 'eth_accounts' })) as string[] | undefined;
+      if (accounts?.some((a) => a.toLowerCase() === target)) {
+        activeProvider = provider;
+        activeDisconnectFn = provider.disconnect ? () => provider.disconnect!() : null;
+        return;
       }
-    })
-    .catch(() => {
-      // keep fallback label silently
-    });
+    } catch {
+      // ignore providers that reject silent eth_accounts
+    }
+  }
+}
+
+/**
+ * Restores a previously connected wallet from localStorage (or from the active
+ * wallet-authenticated PrincipalSession) so refreshing the browser keeps the
+ * wallet connected and automatically refreshes live Base Mainnet balances.
+ */
+export function restoreWalletSession(fallbackWalletAddress?: string): ConnectedWallet | null {
+  if (cachedWallet) return cachedWallet;
+  if (typeof window === 'undefined') return null;
+
+  let restored: ConnectedWallet | null = null;
+  try {
+    const raw = localStorage.getItem(WALLET_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<ConnectedWallet>;
+      if (parsed.address && /^0x[a-fA-F0-9]{40}$/.test(parsed.address)) {
+        restored = {
+          address: parsed.address,
+          chainIdHex: parsed.chainIdHex ?? BASE_CHAIN_ID_HEX,
+          usdcBalanceFormatted: parsed.usdcBalanceFormatted ?? '0.00 USDC',
+          ethBalanceFormatted: parsed.ethBalanceFormatted ?? '0.0000 ETH',
+          walletName: parsed.walletName ?? 'Web3 Wallet',
+          signature: parsed.signature ?? 'verified-session',
+          signedAt: parsed.signedAt ?? new Date().toISOString(),
+        };
+      }
+    }
+  } catch {
+    // ignore corrupt storage
+  }
+
+  if (!restored && fallbackWalletAddress && /^0x[a-fA-F0-9]{40}$/.test(fallbackWalletAddress)) {
+    restored = {
+      address: fallbackWalletAddress,
+      chainIdHex: BASE_CHAIN_ID_HEX,
+      usdcBalanceFormatted: '… USDC',
+      ethBalanceFormatted: '… ETH',
+      walletName: 'Web3 Wallet',
+      signature: 'verified-session',
+      signedAt: new Date().toISOString(),
+    };
+  }
+
+  if (restored) {
+    setCachedWallet(restored);
+    // Give EIP-6963 providers a brief moment to announce, then silently re-attach (no popup!)
+    setTimeout(() => {
+      if (cachedWallet) {
+        void silentlyReattachProvider(cachedWallet.address);
+      }
+    }, 150);
+    hydrateWalletBalancesInBackground(null, restored.address);
+  }
+
+  return restored;
 }
 
 async function signAndAuthenticateWallet(
@@ -494,17 +624,18 @@ async function connectViaReownAppKit(
 
   activeProvider = connected.provider;
   activeDisconnectFn = connected.disconnect;
-  cachedWallet = {
+  setCachedWallet({
     address: connected.address,
     chainIdHex: BASE_CHAIN_ID_HEX,
-    usdcBalanceFormatted: 'Base',
+    usdcBalanceFormatted: '… USDC',
+    ethBalanceFormatted: '… ETH',
     walletName: connected.walletName,
     signature,
     signedAt: issuedAt,
     principalSession,
-  };
-  hydrateUsdcBalanceInBackground(connected.provider, connected.address);
-  return cachedWallet;
+  });
+  hydrateWalletBalancesInBackground(connected.provider, connected.address);
+  return cachedWallet!;
 }
 
 async function connectMetaMaskSdk(
@@ -565,17 +696,18 @@ async function connectMetaMaskSdk(
   const provider = client.getProvider() as unknown as Eip1193Provider;
   activeProvider = provider;
   activeDisconnectFn = () => client.disconnect();
-  cachedWallet = {
+  setCachedWallet({
     address,
     chainIdHex: BASE_CHAIN_ID_HEX,
-    usdcBalanceFormatted: 'Base',
+    usdcBalanceFormatted: '… USDC',
+    ethBalanceFormatted: '… ETH',
     walletName: 'MetaMask',
     signature: result.signature,
     signedAt: challenge.issuedAt,
     principalSession,
-  };
-  hydrateUsdcBalanceInBackground(provider, address);
-  return cachedWallet;
+  });
+  hydrateWalletBalancesInBackground(provider, address);
+  return cachedWallet!;
 }
 
 async function basePublicRpc<T>(method: string, params: unknown[]): Promise<T> {
@@ -657,6 +789,27 @@ export async function fetchBaseUsdcBalance(
   return `${whole.toLocaleString('en-US')}.${String(cents).padStart(2, '0')} USDC`;
 }
 
+export async function fetchBaseEthBalance(
+  provider: Eip1193Provider | null,
+  address: string,
+): Promise<string> {
+  let raw: string | null = null;
+  try {
+    raw = await basePublicRpc<string>('eth_getBalance', [address, 'latest']);
+  } catch {
+    if (provider) {
+      raw = (await provider.request({
+        method: 'eth_getBalance',
+        params: [address, 'latest'],
+      })) as string;
+    }
+  }
+  const wei = BigInt(raw && raw !== '0x' ? raw : '0x0');
+  const whole = wei / 1_000_000_000_000_000_000n;
+  const frac4 = (wei % 1_000_000_000_000_000_000n) / 100_000_000_000_000n;
+  return `${whole.toLocaleString('en-US')}.${String(frac4).padStart(4, '0')} ETH`;
+}
+
 export async function connectAndSignWithProvider(
   provider: Eip1193Provider,
   walletName: string,
@@ -682,17 +835,18 @@ export async function connectAndSignWithProvider(
 
   activeProvider = provider;
   activeDisconnectFn = provider.disconnect ? () => provider.disconnect!() : null;
-  cachedWallet = {
+  setCachedWallet({
     address,
     chainIdHex: BASE_CHAIN_ID_HEX,
-    usdcBalanceFormatted: 'Base',
+    usdcBalanceFormatted: '… USDC',
+    ethBalanceFormatted: '… ETH',
     walletName,
     signature,
     signedAt: issuedAt,
     principalSession,
-  };
-  hydrateUsdcBalanceInBackground(provider, address);
-  return cachedWallet;
+  });
+  hydrateWalletBalancesInBackground(provider, address);
+  return cachedWallet!;
 }
 
 export async function connectCoinbaseSmartWallet(
@@ -789,7 +943,11 @@ export async function openWalletPickerModal(onChange?: () => void): Promise<Conn
             </div>
             <div class="hl-kv">
               <span>Base USDC</span>
-              <strong class="mono hl-mint-text">${escapeHtml(existing.usdcBalanceFormatted)}</strong>
+              <strong id="wallet-modal-usdc" class="mono hl-mint-text">${escapeHtml(existing.usdcBalanceFormatted)}</strong>
+            </div>
+            <div class="hl-kv">
+              <span>Base ETH</span>
+              <strong id="wallet-modal-eth" class="mono">${escapeHtml(existing.ethBalanceFormatted)}</strong>
             </div>
             <div class="hl-kv">
               <span>Sign Proof</span>
@@ -798,6 +956,7 @@ export async function openWalletPickerModal(onChange?: () => void): Promise<Conn
           </div>
 
           <div class="hl-btn-row">
+            <button id="btn-refresh-modal-bal" class="hl-action-btn" type="button">Refresh Balance</button>
             <button id="btn-copy-wallet-addr" class="hl-action-btn" type="button">Copy Address</button>
             <a class="hl-action-btn" href="${BASE_EXPLORER_URL}/address/${encodeURIComponent(existing.address)}" target="_blank" rel="noopener noreferrer">BaseScan &#8599;</a>
             <button id="btn-disconnect-wallet" class="hl-action-btn hl-danger-btn" type="button">Disconnect</button>
@@ -807,10 +966,38 @@ export async function openWalletPickerModal(onChange?: () => void): Promise<Conn
 
       document.body.appendChild(backdrop);
 
+      const syncModalBalances = (updated: ConnectedWallet | null) => {
+        if (!updated) return;
+        const usdcEl = backdrop.querySelector('#wallet-modal-usdc');
+        const ethEl = backdrop.querySelector('#wallet-modal-eth');
+        if (usdcEl) usdcEl.textContent = updated.usdcBalanceFormatted;
+        if (ethEl) ethEl.textContent = updated.ethBalanceFormatted;
+      };
+
+      void refreshWalletBalances().then(syncModalBalances).catch(() => {});
+
       backdrop.addEventListener('click', (e) => {
-        if (e.target === backdrop) close(existing);
+        if (e.target === backdrop) close(getConnectedWallet() ?? existing);
       });
-      backdrop.querySelector('#wallet-modal-close')?.addEventListener('click', () => close(existing));
+      backdrop
+        .querySelector('#wallet-modal-close')
+        ?.addEventListener('click', () => close(getConnectedWallet() ?? existing));
+      backdrop.querySelector('#btn-refresh-modal-bal')?.addEventListener('click', async () => {
+        const btn = backdrop.querySelector<HTMLButtonElement>('#btn-refresh-modal-bal');
+        if (btn) {
+          btn.disabled = true;
+          btn.textContent = 'Refreshing…';
+        }
+        try {
+          const updated = await refreshWalletBalances();
+          syncModalBalances(updated);
+        } finally {
+          if (btn) {
+            btn.disabled = false;
+            btn.textContent = 'Refresh Balance';
+          }
+        }
+      });
       backdrop.querySelector('#btn-copy-wallet-addr')?.addEventListener('click', async () => {
         try {
           await navigator.clipboard.writeText(existing.address);
@@ -1211,6 +1398,9 @@ export async function sendBaseMainnetUsdc(
   }
 
   let wallet = cachedWallet;
+  if (wallet && !activeProvider) {
+    await silentlyReattachProvider(wallet.address);
+  }
   if (!wallet || !activeProvider) {
     wallet = await connectBaseWallet();
   }
@@ -1259,12 +1449,7 @@ export async function sendBaseMainnetUsdc(
       if (receipt.status !== '0x1') {
         throw new Error(`Transaction reverted on Base Mainnet (${txHash})`);
       }
-      cachedWallet = {
-        ...wallet,
-        usdcBalanceFormatted: await fetchBaseUsdcBalance(provider, wallet.address).catch(
-          () => wallet.usdcBalanceFormatted,
-        ),
-      };
+      await refreshWalletBalances().catch(() => {});
       return {
         txHash,
         explorerUrl: `${BASE_EXPLORER_URL}/tx/${txHash}`,

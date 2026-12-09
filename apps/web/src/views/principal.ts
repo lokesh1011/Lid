@@ -10,7 +10,13 @@ import {
   showToast,
 } from '../api.js';
 import type { PrincipalSession } from '../state.js';
-import { disconnectBaseWallet, sendBaseMainnetUsdc, shortAddress } from '../wallet.js';
+import {
+  disconnectBaseWallet,
+  getConnectedWallet,
+  refreshWalletBalances,
+  sendBaseMainnetUsdc,
+  shortAddress,
+} from '../wallet.js';
 
 interface TrustSummary {
   trustScore: number;
@@ -248,17 +254,26 @@ export async function renderPrincipalView(
       }
     }
 
+    const connectedWallet = getConnectedWallet();
+
     container.innerHTML = `
       <main class="shell">
         <div class="account-bar">
           <div class="account-meta">
             <strong>${escapeHtml(principal.name)}</strong>
             ${
-              isWalletAccount
-                ? `<span class="badge badge-open">Wallet &middot; Base Mainnet</span>`
-                : ''
+              isWalletAccount && connectedWallet
+                ? `
+                  <span class="badge badge-completed mono" title="Live Base Mainnet wallet balance">
+                    Wallet: <span id="account-wallet-balance" style="margin-left:4px;">${escapeHtml(connectedWallet.usdcBalanceFormatted)} &middot; ${escapeHtml(connectedWallet.ethBalanceFormatted)}</span>
+                  </span>
+                  <button id="btn-refresh-wallet-bal" class="btn btn-sm btn-ghost" type="button" title="Refresh on-chain wallet balance" style="padding:4px 8px;">&#8635;</button>
+                `
+                : isWalletAccount
+                  ? `<span class="badge badge-open">Wallet &middot; Base Mainnet</span>`
+                  : ''
             }
-            <span class="badge badge-completed">Spending Cap: ${formatCents(budgetSummary.budgetCapMinor, principal.currency)}</span>
+            <span class="badge badge-blocked">Spending Cap: ${formatCents(budgetSummary.budgetCapMinor, principal.currency)}</span>
             <span style="color:var(--ink-secondary);font-size:12.5px;">
               Available: <strong class="mono">${formatCents(budgetSummary.remainingCapMinor, principal.currency)}</strong>
             </span>
@@ -804,6 +819,24 @@ export async function renderPrincipalView(
     container.querySelector('#btn-see-all-open')?.addEventListener('click', callbacks.onBrowseOpenJobs);
     container.querySelectorAll('.open-preview-card').forEach((card) => {
       card.addEventListener('click', callbacks.onBrowseOpenJobs);
+    });
+
+    container.querySelector('#btn-refresh-wallet-bal')?.addEventListener('click', async () => {
+      const btn = container.querySelector<HTMLButtonElement>('#btn-refresh-wallet-bal');
+      if (btn) btn.disabled = true;
+      try {
+        const updated = await refreshWalletBalances();
+        if (updated) {
+          showToast(
+            `Wallet balance: ${updated.usdcBalanceFormatted} · ${updated.ethBalanceFormatted}`,
+            'info',
+          );
+        }
+      } catch {
+        showToast('Could not fetch Base RPC balance right now', 'error');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
     });
 
     container.querySelector('#btn-sign-out')?.addEventListener('click', () => {

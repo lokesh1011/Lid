@@ -6,6 +6,7 @@ import {
   getConnectedWallet,
   onWalletBalanceUpdated,
   openWalletPickerModal,
+  restoreWalletSession,
   shortAddress,
 } from './wallet.js';
 import { renderPrincipalView } from './views/principal.js';
@@ -49,6 +50,7 @@ function navigate(hash: string) {
 }
 
 let session: PrincipalSession | null = loadSession();
+restoreWalletSession(session?.walletAddress);
 
 function setSession(next: PrincipalSession | null) {
   session = next;
@@ -237,9 +239,14 @@ async function render(): Promise<void> {
 
 onWalletBalanceUpdated(() => {
   const w = getConnectedWallet();
+  if (!w) return;
   const btn = root.querySelector<HTMLButtonElement>('#btn-connect-wallet');
-  if (w && btn) {
+  if (btn) {
     btn.textContent = `${shortAddress(w.address)} · ${w.usdcBalanceFormatted}`;
+  }
+  const balEl = root.querySelector<HTMLElement>('#account-wallet-balance');
+  if (balEl) {
+    balEl.textContent = `${w.usdcBalanceFormatted} · ${w.ethBalanceFormatted}`;
   }
 });
 
