@@ -827,8 +827,19 @@ const EVM_CHAINS: Record<number, EvmChainMetadata> = {
 
 export async function ensureEvmChain(provider: Eip1193Provider, chainId: number): Promise<void> {
   const meta = EVM_CHAINS[chainId] ?? EVM_CHAINS[BASE_CHAIN_ID_NUM]!;
-  const currentChain = (await provider.request({ method: 'eth_chainId' })) as string;
-  if (currentChain?.toLowerCase() === meta.chainIdHex) return;
+  let currentChainNum = NaN;
+  try {
+    const rawChain = await provider.request({ method: 'eth_chainId' });
+    if (typeof rawChain === 'number') {
+      currentChainNum = rawChain;
+    } else if (typeof rawChain === 'string') {
+      const trimmed = rawChain.trim().toLowerCase();
+      currentChainNum = trimmed.startsWith('0x') ? parseInt(trimmed, 16) : Number(trimmed);
+    }
+  } catch {
+    // proceed to explicit switch request
+  }
+  if (currentChainNum === meta.chainId) return;
 
   try {
     await provider.request({
@@ -861,7 +872,7 @@ export async function ensureBaseMainnet(provider: Eip1193Provider): Promise<void
 }
 
 function pad32(hexWithoutPrefix: string): string {
-  return hexWithoutPrefix.toLowerCase().padStart(64, '0');
+  return String(hexWithoutPrefix).toLowerCase().padStart(64, '0');
 }
 
 function formatUsdcAtomic(atomic: bigint): string {
@@ -871,6 +882,9 @@ function formatUsdcAtomic(atomic: bigint): string {
 }
 
 function formatEthWei(wei: bigint): string {
+  if (wei > 0n && wei < 100_000_000_000_000n) {
+    return '<0.0001 ETH';
+  }
   const whole = wei / 1_000_000_000_000_000_000n;
   const frac4 = (wei % 1_000_000_000_000_000_000n) / 100_000_000_000_000n;
   return `${whole.toLocaleString('en-US')}.${String(frac4).padStart(4, '0')} ETH`;
