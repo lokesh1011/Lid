@@ -940,6 +940,7 @@ export async function renderPrincipalView(
         const currency = btn.dataset.currency ?? 'USD';
         const workerWallet = btn.dataset.wallet ?? '';
         const immediateMinor = Number(btn.dataset.immediateMinor ?? 0);
+        const originalLabel = btn.textContent?.trim() || 'Approve & Pay';
         btn.disabled = true;
         try {
           let onChainTxHash: string | undefined;
@@ -972,8 +973,11 @@ export async function renderPrincipalView(
           await callbacks.onRefresh();
         } catch (err) {
           btn.disabled = false;
-          setFeedback('error', (err as Error).message);
-          await callbacks.onRefresh();
+          btn.textContent = originalLabel;
+          const msg = (err as Error).message || 'Payment could not be completed.';
+          setFeedback('error', msg);
+          showToast(msg, 'error');
+          container.querySelector('#console-feedback')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
         }
       });
     });

@@ -879,10 +879,13 @@ function isMobileBrowser(): boolean {
  *   MetaMask native connectAndSign (@metamask/connect-evm), Coinbase Smart Wallet Passkey,
  *   and all installed EIP-6963 wallets.
  */
-export async function openWalletPickerModal(onChange?: () => void): Promise<ConnectedWallet | null> {
-  const existing = getConnectedWallet();
+export async function openWalletPickerModal(
+  onChange?: () => void,
+  opts?: { forceReconnect?: boolean; promptTitle?: string; promptSubtitle?: string },
+): Promise<ConnectedWallet | null> {
+  const existing = opts?.forceReconnect ? null : getConnectedWallet();
 
-  // If disconnected and Reown Project ID is already configured, launch the native Reown AppKit modal directly!
+  // If disconnected (or reconnecting signer) and Reown Project ID is already configured, launch native Reown AppKit modal directly!
   if (!existing) {
     const projectId = await resolveWalletConnectProjectId();
     if (projectId) {
@@ -926,12 +929,13 @@ export async function openWalletPickerModal(onChange?: () => void): Promise<Conn
     };
 
     if (existing) {
+      const hasLiveSigner = Boolean(activeProvider);
       backdrop.innerHTML = `
         <div class="hl-modal-card" role="dialog" aria-modal="true" aria-labelledby="wallet-modal-title">
           <div class="hl-modal-head">
             <div>
               <h3 id="wallet-modal-title">Wallet Connected</h3>
-              <p class="hl-modal-sub">${escapeHtml(existing.walletName)} &middot; Base Mainnet (8453) &middot; <span class="hl-mint-text">Verified Signature</span></p>
+              <p class="hl-modal-sub">${escapeHtml(existing.walletName)} &middot; Base Mainnet (8453) &middot; <span class="hl-mint-text">${hasLiveSigner ? 'Live Signer Ready' : 'Session Restored'}</span></p>
             </div>
             <button id="wallet-modal-close" class="hl-close-btn" type="button" aria-label="Close">&times;</button>
           </div>
@@ -956,6 +960,7 @@ export async function openWalletPickerModal(onChange?: () => void): Promise<Conn
           </div>
 
           <div class="hl-btn-row">
+            ${!hasLiveSigner ? `<button id="btn-reconnect-signer" class="hl-primary-btn" type="button">Reconnect Signer</button>` : ''}
             <button id="btn-refresh-modal-bal" class="hl-action-btn" type="button">Refresh Balance</button>
             <button id="btn-copy-wallet-addr" class="hl-action-btn" type="button">Copy Address</button>
             <a class="hl-action-btn" href="${BASE_EXPLORER_URL}/address/${encodeURIComponent(existing.address)}" target="_blank" rel="noopener noreferrer">BaseScan &#8599;</a>
@@ -982,6 +987,15 @@ export async function openWalletPickerModal(onChange?: () => void): Promise<Conn
       backdrop
         .querySelector('#wallet-modal-close')
         ?.addEventListener('click', () => close(getConnectedWallet() ?? existing));
+      backdrop.querySelector('#btn-reconnect-signer')?.addEventListener('click', async () => {
+        backdrop.remove();
+        const reconnected = await openWalletPickerModal(onChange, {
+          forceReconnect: true,
+          promptTitle: 'Reconnect Wallet Signer',
+          promptSubtitle: 'Select your wallet to re-authorize Base Mainnet transactions.',
+        });
+        resolve(reconnected ?? getConnectedWallet() ?? existing);
+      });
       backdrop.querySelector('#btn-refresh-modal-bal')?.addEventListener('click', async () => {
         const btn = backdrop.querySelector<HTMLButtonElement>('#btn-refresh-modal-bal');
         if (btn) {
@@ -1080,8 +1094,8 @@ export async function openWalletPickerModal(onChange?: () => void): Promise<Conn
       <div class="hl-modal-card" role="dialog" aria-modal="true" aria-labelledby="wallet-modal-title">
         <div class="hl-modal-head">
           <div>
-            <h3 id="wallet-modal-title">Connect</h3>
-            <p class="hl-modal-sub">Connect your wallet &amp; sign a gas-free message to verify ownership on Base Mainnet.</p>
+            <h3 id="wallet-modal-title">${escapeHtml(opts?.promptTitle ?? 'Connect')}</h3>
+            <p class="hl-modal-sub">${escapeHtml(opts?.promptSubtitle ?? 'Connect your wallet & sign a gas-free message to verify ownership on Base Mainnet.')}</p>
           </div>
           <button id="wallet-modal-close" class="hl-close-btn" type="button" aria-label="Close">&times;</button>
         </div>
@@ -1377,8 +1391,12 @@ export async function openWalletPickerModal(onChange?: () => void): Promise<Conn
   });
 }
 
-export async function connectBaseWallet(): Promise<ConnectedWallet> {
-  const wallet = await openWalletPickerModal();
+export async function connectBaseWallet(opts?: {
+  forceReconnect?: boolean;
+  promptTitle?: string;
+  promptSubtitle?: string;
+}): Promise<ConnectedWallet> {
+  const wallet = await openWalletPickerModal(undefined, opts);
   if (!wallet) {
     throw new Error('Wallet connection cancelled.');
   }
@@ -1402,16 +1420,58 @@ export async function sendBaseMainnetUsdc(
     await silentlyReattachProvider(wallet.address);
   }
   if (!wallet || !activeProvider) {
-    wallet = await connectBaseWallet();
+    wallet = await connectBaseWallet({
+      forceReconnect: true,
+      promptTitle: 'Authorize Base USDC Payout',
+      promptSubtitle:
+        'Select your wallet to reconnect your live signer and confirm this Base Mainnet USDC transfer.',
+    });
   }
   const provider = activeProvider;
   if (!provider) {
-    throw new Error('No active wallet connected. Please connect a Base wallet and try again.');
+    throw new Error(
+      'Wallet signer could not be attached. Please select your wallet and approve the connection to send USDC.',
+    );
+  }
+
+  const amountAtomic = BigInt(amountMinorCents) * 10_000n;
+
+  // Pre-flight on-chain balance check on Base Mainnet so users get a clear message instead of a silent failure
+  try {
+    const balanceData = `0x70a08231${pad32(wallet.address.replace(/^0x/, ''))}`;
+    const [rawUsdc, rawEth] = await Promise.all([
+      basePublicRpc<string>('eth_call', [{ to: BASE_USDC_ADDRESS, data: balanceData }, 'latest']),
+      basePublicRpc<string>('eth_getBalance', [wallet.address, 'latest']),
+    ]);
+    const usdcAtomic = BigInt(rawUsdc && rawUsdc !== '0x' ? rawUsdc : '0x0');
+    const ethWei = BigInt(rawEth && rawEth !== '0x' ? rawEth : '0x0');
+    if (usdcAtomic < amountAtomic) {
+      const haveWhole = usdcAtomic / 1_000_000n;
+      const haveCents = (usdcAtomic % 1_000_000n) / 10_000n;
+      const needWhole = amountAtomic / 1_000_000n;
+      const needCents = (amountAtomic % 1_000_000n) / 10_000n;
+      throw new Error(
+        `Insufficient Base Mainnet USDC: wallet ${shortAddress(wallet.address)} has ${haveWhole}.${String(haveCents).padStart(2, '0')} USDC, but this payout needs ${needWhole}.${String(needCents).padStart(2, '0')} USDC.`,
+      );
+    }
+    if (ethWei === 0n) {
+      throw new Error(
+        `No Base Mainnet ETH for gas: wallet ${shortAddress(wallet.address)} has 0.0000 ETH on Base. Add a tiny amount of Base ETH (~$0.05) to cover gas.`,
+      );
+    }
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      (err.message.startsWith('Insufficient Base Mainnet USDC') ||
+        err.message.startsWith('No Base Mainnet ETH'))
+    ) {
+      throw err;
+    }
+    // Ignore transient RPC lookup failures and let the wallet itself validate
   }
 
   await ensureBaseMainnet(provider);
 
-  const amountAtomic = BigInt(amountMinorCents) * 10_000n;
   const data = `0xa9059cbb${pad32(recipientAddress.replace(/^0x/, ''))}${pad32(amountAtomic.toString(16))}`;
 
   const txHash = (await provider.request({
