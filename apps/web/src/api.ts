@@ -11,6 +11,7 @@ export async function apiRequest<T>(
     body?: unknown;
     principalToken?: string;
     idempotencyKey?: string;
+    timeoutMs?: number;
   } = {},
 ): Promise<T> {
   const headers: Record<string, string> = {
@@ -26,11 +27,26 @@ export async function apiRequest<T>(
     headers['idempotency-key'] = opts.idempotencyKey;
   }
 
-  const res = await fetch(`${API_BASE}${path}`, {
-    method,
-    headers,
-    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-  });
+  const controller = new AbortController();
+  const timeoutMs = opts.timeoutMs ?? 15_000;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      method,
+      headers,
+      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if ((err as Error)?.name === 'AbortError') {
+      throw new Error('Server took too long to respond — please tap Retry.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {

@@ -1033,14 +1033,16 @@ export async function renderPrincipalView(
     container.innerHTML = `
       <main class="shell-narrow">
         <div class="alert alert-error">
-          Could not load your saved session (${escapeHtml((err as Error).message)}).
+          Could not load your jobs (${escapeHtml((err as Error).message)}).
         </div>
         <div style="display:flex;gap:10px;flex-wrap:wrap;">
-          <button id="btn-clear-stale" class="btn btn-primary" type="button">Back to Start</button>
+          <button id="btn-retry-principal" class="btn btn-primary" type="button">Retry</button>
+          <button id="btn-clear-stale" class="btn" type="button">Sign Out</button>
           <button id="btn-retry-seed" class="btn" type="button">Try Live Demo ($650)</button>
         </div>
       </main>
     `;
+    container.querySelector('#btn-retry-principal')?.addEventListener('click', () => void callbacks.onRefresh());
     container.querySelector('#btn-clear-stale')?.addEventListener('click', () => {
       callbacks.onSetSession(null);
       void callbacks.onRefresh();

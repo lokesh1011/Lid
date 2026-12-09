@@ -592,174 +592,271 @@ export class PostgresSyncBridge {
     try {
       await client.query('BEGIN');
 
-      for (const r of principals) {
-        await client.query(
-          `INSERT INTO principals (id, name, budget_cap_minor, currency, auth_token_hash, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7)
-           ON CONFLICT (id) DO UPDATE SET
-             name = EXCLUDED.name,
-             budget_cap_minor = EXCLUDED.budget_cap_minor,
-             currency = EXCLUDED.currency,
-             auth_token_hash = EXCLUDED.auth_token_hash,
-             updated_at = EXCLUDED.updated_at`,
-          [r.id, r.name, Number(r.budget_cap_minor), r.currency, r.auth_token_hash, r.created_at, r.updated_at],
-        );
-        rowsWritten += 1;
-      }
+      rowsWritten += await this.batchInsert(
+        client,
+        `INSERT INTO principals (id, name, budget_cap_minor, currency, auth_token_hash, created_at, updated_at)`,
+        principals.map((r) => [
+          r.id,
+          r.name,
+          Number(r.budget_cap_minor),
+          r.currency,
+          r.auth_token_hash,
+          r.created_at,
+          r.updated_at,
+        ]),
+        `ON CONFLICT (id) DO UPDATE SET
+           name = EXCLUDED.name,
+           budget_cap_minor = EXCLUDED.budget_cap_minor,
+           currency = EXCLUDED.currency,
+           auth_token_hash = EXCLUDED.auth_token_hash,
+           updated_at = EXCLUDED.updated_at`,
+      );
 
-      for (const r of participants) {
-        await client.query(
-          `INSERT INTO participants (id, name, kind, capabilities_json, verified, metadata_json, created_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7)
-           ON CONFLICT (id) DO UPDATE SET
-             name = EXCLUDED.name,
-             capabilities_json = EXCLUDED.capabilities_json,
-             verified = EXCLUDED.verified,
-             metadata_json = EXCLUDED.metadata_json`,
-          [r.id, r.name, r.kind, r.capabilities_json, Number(r.verified), r.metadata_json, r.created_at],
-        );
-        rowsWritten += 1;
-      }
+      rowsWritten += await this.batchInsert(
+        client,
+        `INSERT INTO participants (id, name, kind, capabilities_json, verified, metadata_json, created_at)`,
+        participants.map((r) => [
+          r.id,
+          r.name,
+          r.kind,
+          r.capabilities_json,
+          Number(r.verified),
+          r.metadata_json,
+          r.created_at,
+        ]),
+        `ON CONFLICT (id) DO UPDATE SET
+           name = EXCLUDED.name,
+           capabilities_json = EXCLUDED.capabilities_json,
+           verified = EXCLUDED.verified,
+           metadata_json = EXCLUDED.metadata_json`,
+      );
 
-      for (const r of organizations) {
-        await client.query(
-          `INSERT INTO organizations (
-             id, principal_id, title, description, currency, budget_cap_minor, status,
-             auto_close_on_complete, principal_private_notes, dag_order_json, ttl_seconds,
-             expires_at, closed_at, created_at, updated_at
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
-           ON CONFLICT (id) DO UPDATE SET
-             status = EXCLUDED.status,
-             closed_at = EXCLUDED.closed_at,
-             updated_at = EXCLUDED.updated_at`,
-          [
-            r.id, r.principal_id, r.title, r.description, r.currency, Number(r.budget_cap_minor),
-            r.status, Number(r.auto_close_on_complete), r.principal_private_notes ?? null,
-            r.dag_order_json, Number(r.ttl_seconds), r.expires_at, r.closed_at ?? null,
-            r.created_at, r.updated_at,
-          ],
-        );
-        rowsWritten += 1;
-      }
+      rowsWritten += await this.batchInsert(
+        client,
+        `INSERT INTO organizations (
+           id, principal_id, title, description, currency, budget_cap_minor, status,
+           auto_close_on_complete, principal_private_notes, dag_order_json, ttl_seconds,
+           expires_at, closed_at, created_at, updated_at
+         )`,
+        organizations.map((r) => [
+          r.id,
+          r.principal_id,
+          r.title,
+          r.description,
+          r.currency,
+          Number(r.budget_cap_minor),
+          r.status,
+          Number(r.auto_close_on_complete),
+          r.principal_private_notes ?? null,
+          r.dag_order_json,
+          Number(r.ttl_seconds),
+          r.expires_at,
+          r.closed_at ?? null,
+          r.created_at,
+          r.updated_at,
+        ]),
+        `ON CONFLICT (id) DO UPDATE SET
+           status = EXCLUDED.status,
+           closed_at = EXCLUDED.closed_at,
+           updated_at = EXCLUDED.updated_at`,
+      );
 
-      for (const r of roles) {
-        await client.query(
-          `INSERT INTO roles (
-             id, org_id, slug, title, description, participant_kind, required_capabilities_json,
-             depends_on_json, dag_depth, budget_minor, claim_ttl_seconds, task_payload_json,
-             acceptance_spec_json, created_at
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
-           ON CONFLICT (id) DO NOTHING`,
-          [
-            r.id, r.org_id, r.slug, r.title, r.description, r.participant_kind,
-            r.required_capabilities_json, r.depends_on_json, Number(r.dag_depth),
-            Number(r.budget_minor), Number(r.claim_ttl_seconds), r.task_payload_json,
-            r.acceptance_spec_json, r.created_at,
-          ],
-        );
-        rowsWritten += 1;
-      }
+      rowsWritten += await this.batchInsert(
+        client,
+        `INSERT INTO roles (
+           id, org_id, slug, title, description, participant_kind, required_capabilities_json,
+           depends_on_json, dag_depth, budget_minor, claim_ttl_seconds, task_payload_json,
+           acceptance_spec_json, created_at
+         )`,
+        roles.map((r) => [
+          r.id,
+          r.org_id,
+          r.slug,
+          r.title,
+          r.description,
+          r.participant_kind,
+          r.required_capabilities_json,
+          r.depends_on_json,
+          Number(r.dag_depth),
+          Number(r.budget_minor),
+          Number(r.claim_ttl_seconds),
+          r.task_payload_json,
+          r.acceptance_spec_json,
+          r.created_at,
+        ]),
+        `ON CONFLICT (id) DO NOTHING`,
+      );
 
-      for (const r of tasks) {
-        await client.query(
-          `INSERT INTO tasks (
-             id, org_id, role_id, role_slug, status, payout_minor, currency, scoped_input_json,
-             upstream_artifacts_json, otp_salt, otp_hash, otp_principal_plaintext,
-             worker_link_token, active_claim_id, approved_submission_id, expires_at,
-             completed_at, created_at, updated_at
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
-           ON CONFLICT (id) DO UPDATE SET
-             status = EXCLUDED.status,
-             upstream_artifacts_json = EXCLUDED.upstream_artifacts_json,
-             active_claim_id = EXCLUDED.active_claim_id,
-             approved_submission_id = EXCLUDED.approved_submission_id,
-             completed_at = EXCLUDED.completed_at,
-             updated_at = EXCLUDED.updated_at`,
-          [
-            r.id, r.org_id, r.role_id, r.role_slug, r.status, Number(r.payout_minor), r.currency,
-            r.scoped_input_json, r.upstream_artifacts_json, r.otp_salt ?? null, r.otp_hash ?? null,
-            r.otp_principal_plaintext ?? null, r.worker_link_token ?? null,
-            r.active_claim_id ?? null, r.approved_submission_id ?? null, r.expires_at,
-            r.completed_at ?? null, r.created_at, r.updated_at,
-          ],
-        );
-        rowsWritten += 1;
-      }
+      rowsWritten += await this.batchInsert(
+        client,
+        `INSERT INTO tasks (
+           id, org_id, role_id, role_slug, status, payout_minor, currency, scoped_input_json,
+           upstream_artifacts_json, otp_salt, otp_hash, otp_principal_plaintext,
+           worker_link_token, active_claim_id, approved_submission_id, expires_at,
+           completed_at, created_at, updated_at
+         )`,
+        tasks.map((r) => [
+          r.id,
+          r.org_id,
+          r.role_id,
+          r.role_slug,
+          r.status,
+          Number(r.payout_minor),
+          r.currency,
+          r.scoped_input_json,
+          r.upstream_artifacts_json,
+          r.otp_salt ?? null,
+          r.otp_hash ?? null,
+          r.otp_principal_plaintext ?? null,
+          r.worker_link_token ?? null,
+          r.active_claim_id ?? null,
+          r.approved_submission_id ?? null,
+          r.expires_at,
+          r.completed_at ?? null,
+          r.created_at,
+          r.updated_at,
+        ]),
+        `ON CONFLICT (id) DO UPDATE SET
+           status = EXCLUDED.status,
+           upstream_artifacts_json = EXCLUDED.upstream_artifacts_json,
+           active_claim_id = EXCLUDED.active_claim_id,
+           approved_submission_id = EXCLUDED.approved_submission_id,
+           completed_at = EXCLUDED.completed_at,
+           updated_at = EXCLUDED.updated_at`,
+      );
 
-      for (const r of claims) {
-        await client.query(
-          `INSERT INTO claims (
-             id, task_id, org_id, participant_id, status, idempotency_key,
-             claimed_at, expires_at, released_at
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-           ON CONFLICT (id) DO UPDATE SET
-             status = EXCLUDED.status,
-             released_at = EXCLUDED.released_at`,
-          [
-            r.id, r.task_id, r.org_id, r.participant_id, r.status, r.idempotency_key ?? null,
-            r.claimed_at, r.expires_at, r.released_at ?? null,
-          ],
-        );
-        rowsWritten += 1;
-      }
+      rowsWritten += await this.batchInsert(
+        client,
+        `INSERT INTO claims (
+           id, task_id, org_id, participant_id, status, idempotency_key,
+           claimed_at, expires_at, released_at
+         )`,
+        claims.map((r) => [
+          r.id,
+          r.task_id,
+          r.org_id,
+          r.participant_id,
+          r.status,
+          r.idempotency_key ?? null,
+          r.claimed_at,
+          r.expires_at,
+          r.released_at ?? null,
+        ]),
+        `ON CONFLICT (id) DO UPDATE SET
+           status = EXCLUDED.status,
+           released_at = EXCLUDED.released_at`,
+      );
 
-      for (const r of submissions) {
-        await client.query(
-          `INSERT INTO submissions (
-             id, task_id, org_id, claim_id, participant_id, status, untrusted_payload_json,
-             proof_metadata_json, content_hash, quarantine_flags_json, gate_result_json,
-             idempotency_key, submitted_at, decided_at
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
-           ON CONFLICT (id) DO UPDATE SET
-             status = EXCLUDED.status,
-             gate_result_json = EXCLUDED.gate_result_json,
-             decided_at = EXCLUDED.decided_at`,
-          [
-            r.id, r.task_id, r.org_id, r.claim_id, r.participant_id, r.status,
-            r.untrusted_payload_json, r.proof_metadata_json, r.content_hash,
-            r.quarantine_flags_json, r.gate_result_json, r.idempotency_key ?? null,
-            r.submitted_at, r.decided_at ?? null,
-          ],
-        );
-        rowsWritten += 1;
-      }
+      rowsWritten += await this.batchInsert(
+        client,
+        `INSERT INTO submissions (
+           id, task_id, org_id, claim_id, participant_id, status, untrusted_payload_json,
+           proof_metadata_json, content_hash, quarantine_flags_json, gate_result_json,
+           idempotency_key, submitted_at, decided_at
+         )`,
+        submissions.map((r) => [
+          r.id,
+          r.task_id,
+          r.org_id,
+          r.claim_id,
+          r.participant_id,
+          r.status,
+          r.untrusted_payload_json,
+          r.proof_metadata_json,
+          r.content_hash,
+          r.quarantine_flags_json,
+          r.gate_result_json,
+          r.idempotency_key ?? null,
+          r.submitted_at,
+          r.decided_at ?? null,
+        ]),
+        `ON CONFLICT (id) DO UPDATE SET
+           status = EXCLUDED.status,
+           gate_result_json = EXCLUDED.gate_result_json,
+           decided_at = EXCLUDED.decided_at`,
+      );
 
       // Append-only escrow_ledger (ON CONFLICT DO NOTHING strictly honors immutable triggers)
       let nextLedRowid = this.lastSyncedLedgerRowid;
-      for (const r of newLedger) {
-        await client.query(
+      const newLedIds = new Set(newLedger.map((r) => String(r.id)));
+      const hasIntraBatchParent = newLedger.some(
+        (r) => r.parent_entry_id != null && newLedIds.has(String(r.parent_entry_id)),
+      );
+      if (hasIntraBatchParent) {
+        for (const r of newLedger) {
+          await client.query(
+            `INSERT INTO escrow_ledger (
+               id, org_id, task_id, submission_id, participant_id, entry_type, amount_minor,
+               currency, idempotency_key, actor_type, actor_id, reason, holdback_release_at,
+               parent_entry_id, created_at
+             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+             ON CONFLICT (id) DO NOTHING`,
+            [
+              r.id, r.org_id, r.task_id ?? null, r.submission_id ?? null, r.participant_id ?? null,
+              r.entry_type, Number(r.amount_minor), r.currency, r.idempotency_key,
+              r.actor_type, r.actor_id, r.reason, r.holdback_release_at ?? null,
+              r.parent_entry_id ?? null, r.created_at,
+            ],
+          );
+          nextLedRowid = Math.max(nextLedRowid, Number(r._rowid));
+          rowsWritten += 1;
+        }
+      } else if (newLedger.length > 0) {
+        rowsWritten += await this.batchInsert(
+          client,
           `INSERT INTO escrow_ledger (
              id, org_id, task_id, submission_id, participant_id, entry_type, amount_minor,
              currency, idempotency_key, actor_type, actor_id, reason, holdback_release_at,
              parent_entry_id, created_at
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
-           ON CONFLICT (id) DO NOTHING`,
-          [
-            r.id, r.org_id, r.task_id ?? null, r.submission_id ?? null, r.participant_id ?? null,
-            r.entry_type, Number(r.amount_minor), r.currency, r.idempotency_key,
-            r.actor_type, r.actor_id, r.reason, r.holdback_release_at ?? null,
-            r.parent_entry_id ?? null, r.created_at,
-          ],
+           )`,
+          newLedger.map((r) => {
+            nextLedRowid = Math.max(nextLedRowid, Number(r._rowid));
+            return [
+              r.id,
+              r.org_id,
+              r.task_id ?? null,
+              r.submission_id ?? null,
+              r.participant_id ?? null,
+              r.entry_type,
+              Number(r.amount_minor),
+              r.currency,
+              r.idempotency_key,
+              r.actor_type,
+              r.actor_id,
+              r.reason,
+              r.holdback_release_at ?? null,
+              r.parent_entry_id ?? null,
+              r.created_at,
+            ];
+          }),
+          `ON CONFLICT (id) DO NOTHING`,
         );
-        nextLedRowid = Math.max(nextLedRowid, Number(r._rowid));
-        rowsWritten += 1;
       }
 
       // Append-only audit_events
       let nextAudRowid = this.lastSyncedAuditRowid;
-      for (const r of newAudit) {
-        await client.query(
+      if (newAudit.length > 0) {
+        rowsWritten += await this.batchInsert(
+          client,
           `INSERT INTO audit_events (
              id, org_id, task_id, actor_type, actor_id, event_type, severity, details_json, created_at
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-           ON CONFLICT (id) DO NOTHING`,
-          [
-            r.id, r.org_id ?? null, r.task_id ?? null, r.actor_type, r.actor_id,
-            r.event_type, r.severity, r.details_json, r.created_at,
-          ],
+           )`,
+          newAudit.map((r) => {
+            nextAudRowid = Math.max(nextAudRowid, Number(r._rowid));
+            return [
+              r.id,
+              r.org_id ?? null,
+              r.task_id ?? null,
+              r.actor_type,
+              r.actor_id,
+              r.event_type,
+              r.severity,
+              r.details_json,
+              r.created_at,
+            ];
+          }),
+          `ON CONFLICT (id) DO NOTHING`,
         );
-        nextAudRowid = Math.max(nextAudRowid, Number(r._rowid));
-        rowsWritten += 1;
       }
 
       await client.query('COMMIT');
@@ -774,6 +871,34 @@ export class PostgresSyncBridge {
     } finally {
       client.release();
     }
+  }
+
+  private async batchInsert(
+    client: PgClientLike,
+    sqlPrefix: string,
+    rowValues: unknown[][],
+    sqlSuffix: string,
+    chunkSize = 200,
+  ): Promise<number> {
+    if (rowValues.length === 0) return 0;
+    let written = 0;
+    for (let offset = 0; offset < rowValues.length; offset += chunkSize) {
+      const chunk = rowValues.slice(offset, offset + chunkSize);
+      const params: unknown[] = [];
+      const tuples: string[] = [];
+      let paramIdx = 1;
+      for (const row of chunk) {
+        const placeholders: string[] = [];
+        for (const val of row) {
+          placeholders.push(`$${paramIdx++}`);
+          params.push(val);
+        }
+        tuples.push(`(${placeholders.join(',')})`);
+      }
+      await client.query(`${sqlPrefix} VALUES ${tuples.join(',')} ${sqlSuffix}`, params);
+      written += chunk.length;
+    }
+    return written;
   }
 
   public async close(): Promise<void> {

@@ -206,10 +206,12 @@ describe('@lid/db — 9-Table Schema, Append-Only Ledger & Minor-Unit Accounting
 
     // 2. Simulate remote PostgreSQL using an independent SQLite instance speaking $1..$N SQL
     const remoteStore = createLidDatabase(':memory:');
+    let pgQueryCount = 0;
     const pgPool: PgPoolLike = {
       async connect() {
         return {
           async query<T = Record<string, unknown>>(text: string, values?: unknown[]) {
+            pgQueryCount += 1;
             const trimmed = text.trim();
             if (trimmed === LID_POSTGRES_SCHEMA_SQL.trim()) {
               return { rows: [] as T[] };
@@ -252,6 +254,16 @@ describe('@lid/db — 9-Table Schema, Append-Only Ledger & Minor-Unit Accounting
     const orgId = seeded.organization.id as string;
     const principalToken = seeded.principalAuthToken as string;
 
+    // Read-only endpoints calling runMaintenanceSweep() with no expired records must NOT flush to Postgres
+    const queriesBeforeReads = pgQueryCount;
+    const openRes = await app1.fetch(new Request('http://lid.test/v1/tasks/open'));
+    expect(openRes.status).toBe(200);
+    const principalRes = await app1.fetch(
+      new Request(`http://lid.test/v1/principals/${seeded.principal.id}`),
+    );
+    expect(principalRes.status).toBe(200);
+    expect(pgQueryCount).toBe(queriesBeforeReads);
+
     // 4. Simulate full Render container wipe: close db1, create fresh empty db2, hydrate from Postgres!
     db1.close();
     const db2 = createLidDatabase(':memory:');
@@ -260,12 +272,14 @@ describe('@lid/db — 9-Table Schema, Append-Only Ledger & Minor-Unit Accounting
     expect(hydratedRows).toBeGreaterThan(10);
 
     const { app: app2 } = createLidApp({ db: db2, pgSync: pgSync2 });
+    const queriesBeforeOrgRead = pgQueryCount;
     const orgRes = await app2.fetch(
       new Request(`http://lid.test/v1/orgs/${orgId}`, {
         headers: { 'x-principal-token': principalToken },
       }),
     );
     expect(orgRes.status).toBe(200);
+    expect(pgQueryCount).toBe(queriesBeforeOrgRead);
     const restored = (await orgRes.json()) as any;
     expect(restored.organization.title).toBe('Burst Pipe Fix & Insurance Claim');
     expect(restored.organization.balances.lockedMinor).toBe(65_000);

@@ -6,6 +6,7 @@ export type SqliteDatabase = Database.Database;
 export class LidDatabase {
   public readonly sqlite: SqliteDatabase;
   private _mutationVersion = 0;
+  private readonly totalChangesStmt: Database.Statement;
 
   constructor(filename: string = ':memory:') {
     this.sqlite = new Database(filename);
@@ -14,6 +15,7 @@ export class LidDatabase {
       this.sqlite.pragma('journal_mode = WAL');
     }
     this.migrate();
+    this.totalChangesStmt = this.sqlite.prepare('SELECT total_changes() AS cnt');
   }
 
   public get mutationVersion(): number {
@@ -31,11 +33,16 @@ export class LidDatabase {
   /**
    * Executes a synchronous ACID transaction (BEGIN IMMEDIATE to prevent
    * concurrent double-spends / race conditions on claims and ledger entries).
+   * Only advances mutationVersion when at least one row was modified.
    */
   public transaction<T>(fn: () => T): T {
+    const before = (this.totalChangesStmt.get() as { cnt: number }).cnt;
     const tx = this.sqlite.transaction(fn);
     const result = tx.immediate();
-    this._mutationVersion += 1;
+    const after = (this.totalChangesStmt.get() as { cnt: number }).cnt;
+    if (after !== before) {
+      this._mutationVersion += 1;
+    }
     return result;
   }
 
