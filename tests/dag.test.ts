@@ -43,48 +43,48 @@ describe('compileRoleDag — valid topologies', () => {
     const compiled = compileRoleDag(
       org(
         [
-          role('d', ['b', 'c']),
-          role('b', ['a']),
-          role('c', ['a']),
-          role('a'),
+          role('rd', ['rb', 'rc']),
+          role('rb', ['ra']),
+          role('rc', ['ra']),
+          role('ra'),
         ],
         10_000,
       ),
     );
 
-    expect(compiled.topologicalOrder).toEqual(['a', 'b', 'c', 'd']);
-    expect(compiled.depthByRole).toEqual({ a: 0, b: 1, c: 1, d: 2 });
+    expect(compiled.topologicalOrder).toEqual(['ra', 'rb', 'rc', 'rd']);
+    expect(compiled.depthByRole).toEqual({ ra: 0, rb: 1, rc: 1, rd: 2 });
     expect(compiled.downstreamByRole).toEqual({
-      a: ['b', 'c'],
-      b: ['d'],
-      c: ['d'],
-      d: [],
+      ra: ['rb', 'rc'],
+      rb: ['rd'],
+      rc: ['rd'],
+      rd: [],
     });
     expect(compiled.rolesBySlug.size).toBe(4);
   });
 
   it('keeps declaration order for independent roots', () => {
     const compiled = compileRoleDag(
-      org([role('a'), role('b', ['a']), role('c')], 10_000),
+      org([role('ra'), role('rb', ['ra']), role('rc')], 10_000),
     );
 
-    expect(compiled.topologicalOrder).toEqual(['a', 'c', 'b']);
-    expect(compiled.depthByRole).toEqual({ a: 0, c: 0, b: 1 });
+    expect(compiled.topologicalOrder).toEqual(['ra', 'rc', 'rb']);
+    expect(compiled.depthByRole).toEqual({ ra: 0, rc: 0, rb: 1 });
   });
 
   it('counts a repeated dependency once', () => {
     const compiled = compileRoleDag(
-      org([role('a'), role('b', ['a', 'a'])], 10_000),
+      org([role('ra'), role('rb', ['ra', 'ra'])], 10_000),
     );
 
-    expect(compiled.topologicalOrder).toEqual(['a', 'b']);
-    expect(compiled.depthByRole).toEqual({ a: 0, b: 1 });
-    expect(compiled.downstreamByRole.b).toEqual([]);
+    expect(compiled.topologicalOrder).toEqual(['ra', 'rb']);
+    expect(compiled.depthByRole).toEqual({ ra: 0, rb: 1 });
+    expect(compiled.downstreamByRole.rb).toEqual([]);
   });
 
   it('reports zero contingency when the role budgets use the cap exactly', () => {
     const compiled = compileRoleDag(
-      org([role('a', [], 4_000), role('b', ['a'], 6_000)], 10_000),
+      org([role('ra', [], 4_000), role('rb', ['ra'], 6_000)], 10_000),
     );
 
     expect(compiled.totalRoleBudgetMinor).toBe(10_000);
@@ -95,7 +95,7 @@ describe('compileRoleDag — valid topologies', () => {
 describe('compileRoleDag — rejected topologies', () => {
   it('rejects a three-node cycle and names the nodes', () => {
     const spec = org(
-      [role('a', ['c']), role('b', ['a']), role('c', ['b'])],
+      [role('ra', ['rc']), role('rb', ['ra']), role('rc', ['rb'])],
       10_000,
     );
 
@@ -103,41 +103,45 @@ describe('compileRoleDag — rejected topologies', () => {
     try {
       compileRoleDag(spec);
     } catch (err) {
-      expect((err as LidError).details?.cycleNodes).toEqual(['a', 'b', 'c']);
+      expect((err as LidError).details?.cycleNodes).toEqual(['ra', 'rb', 'rc']);
     }
   });
 
   it('rejects a self-dependency', () => {
-    const spec = org([role('a', ['a'])], 10_000);
+    const spec = org([role('ra', ['ra'])], 10_000);
 
     expect(errorCode(() => compileRoleDag(spec))).toBe('DAG_CYCLE_DETECTED');
     expect(() => compileRoleDag(spec)).toThrow(/cannot depend on itself/i);
   });
 
   it('rejects an unknown dependency slug', () => {
-    const spec = org([role('a'), role('b', ['missing'])], 10_000);
+    const spec = org([role('ra'), role('rb', ['missing'])], 10_000);
 
     expect(errorCode(() => compileRoleDag(spec))).toBe('DAG_MISSING_DEPENDENCY');
     expect(() => compileRoleDag(spec)).toThrow(/unknown role "missing"/i);
   });
 
   it('rejects a duplicate role slug', () => {
-    const spec = org([role('a'), role('a', [], 2_000)], 10_000);
+    const spec = org([role('ra'), role('ra', [], 2_000)], 10_000);
 
     expect(errorCode(() => compileRoleDag(spec))).toBe('VALIDATION_ERROR');
     expect(() => compileRoleDag(spec)).toThrow(/duplicate role slug/i);
   });
 
   it('rejects one cent over the org budget cap', () => {
-    const spec = org([role('a', [], 5_000), role('b', [], 5_001)], 10_000);
+    const spec = org([role('ra', [], 5_000), role('rb', [], 5_001)], 10_000);
 
     expect(errorCode(() => compileRoleDag(spec))).toBe('BUDGET_EXCEEDED');
     expect(() => compileRoleDag(spec)).toThrow(/exceeds org budgetCapMinor/i);
   });
 
   it('rejects a non-integer role budget', () => {
-    const spec = org([role('a', [], 1_000.5)], 10_000);
+    const baseSpec = org([role('ra', [], 1_000)], 10_000);
+    const fractionalSpec = {
+      ...baseSpec,
+      roles: [{ ...baseSpec.roles[0]!, budgetMinor: 1_000.5 }],
+    };
 
-    expect(errorCode(() => compileRoleDag(spec))).toBe('VALIDATION_ERROR');
+    expect(errorCode(() => compileRoleDag(fractionalSpec))).toBe('VALIDATION_ERROR');
   });
 });

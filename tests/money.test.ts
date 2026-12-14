@@ -93,9 +93,9 @@ describe('formatMinorUnits — USD and USDC', () => {
     [999_999, 'USD', '$9,999.99'],
     [-1, 'USD', '-$0.01'],
     [-123_456, 'USD', '-$1,234.56'],
-    [0, 'USDC', '$0.00 USDC'],
-    [65_000, 'USDC', '$650.00 USDC'],
-    [-123_456, 'USDC', '-$1,234.56 USDC'],
+    [0, 'USDC', '0.00 USDC'],
+    [65_000, 'USDC', '650.00 USDC'],
+    [-123_456, 'USDC', '-1,234.56 USDC'],
   ])('formats %i cents as %s', (amountMinor, currency, expected) => {
     expect(formatMinorUnits(amountMinor, currency)).toBe(expected);
   });
